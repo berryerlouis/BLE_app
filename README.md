@@ -82,6 +82,7 @@ Les capteurs peuvent tous annoncer le même nom BLE (`IMU Satellite`); la centra
 
 - Raspberry Pi OS Bookworm ou plus récent
 - Bluetooth activé
+- La sélection de l’adaptateur BLE reste compatible avec Bleak 0.22 et les versions plus récentes. Un échec du scan sur l’adaptateur préféré est journalisé avant le repli sur l’adaptateur de secours.
 - NetworkManager installé et utilisé par défaut
 - accès root pour installer le service et le hotspot
 
@@ -114,12 +115,19 @@ journalctl -u ble-central -f
 
 Le fichier [config.yaml](config.yaml) contient les paramètres applicatifs, notamment :
 
-- `ble.adapter`: contrôleur Bluetooth utilisé sur Raspberry Pi. Configurez `hci1` pour
+- `ble.auto_adapters`: activé par défaut sur Raspberry Pi. Détecte les dongles USB à chaud
+  toutes les 2 secondes, les active via BlueZ et répartit les satellites entre tous les dongles
+  disponibles. La radio interne sert de secours lorsqu'aucun dongle n'est utilisable.
+  Chaque changement de répartition déconnecte puis reconnecte les satellites; le dashboard
+  reste accessible et aucun redémarrage du service n'est nécessaire. L'activation nécessite
+  les permissions D-Bus BlueZ habituelles; tout refus est journalisé et retenté.
+  Un blocage matériel/rfkill doit être levé avant utilisation.
+- `ble.adapter`: contrôleur Bluetooth utilisé en mode manuel (`auto_adapters: false`). Configurez `hci1` pour
   privilégier l'adaptateur USB plutôt que le module interne (`hci0`). Vérifiez les noms avec
   `bluetoothctl list` puis redémarrez le service.
 - Les adaptateurs USB nouvellement ajoutés sont automatiquement débloqués et activés à chaque
   mise à jour exécutée avec `sudo ./scripts/update.sh`, puis avant chaque démarrage du service.
-- `ble.adapters`: liste optionnelle des contrôleurs BLE (`hci1`, `hci2`, ...). La centrale crée
+- `ble.adapters`: en mode manuel, liste optionnelle des contrôleurs BLE (`hci1`, `hci2`, ...). La centrale crée
   un scanner et un pool de connexions par adaptateur, puis attribue durablement chaque satellite à
   une seule radio. Pour 30 satellites, configurez au moins trois adaptateurs USB et répartissez-les
   physiquement pour limiter les interférences. Ne définissez cette liste qu'avec les contrôleurs

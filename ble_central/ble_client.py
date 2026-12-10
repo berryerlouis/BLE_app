@@ -65,6 +65,15 @@ class DeviceManager:
         return address_value % adapter_count == self._cfg.get("adapter_index", 0)
 
     async def run_forever(self) -> None:
+        try:
+            await self._scan_forever()
+        finally:
+            tasks = list(self._sessions.values())
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _scan_forever(self) -> None:
         """Watch BLE advertisements and spawn one connection session per discovered satellite."""
         display_name = self._cfg["device_name"]
         target_names = self._advertised_names()
@@ -109,6 +118,9 @@ class DeviceManager:
                 }
                 if adapter and sys.platform == "linux":
                     scanner_options["bluez"] = {"adapter": adapter}
+                    # Bleak 0.22 reads only the top-level argument; newer releases
+                    # accept both forms. Keep the configured radio on every supported version.
+                    scanner_options["adapter"] = adapter
                 self._scanner = BleakScanner(**scanner_options)
                 try:
                     await self._scanner.start()
@@ -116,6 +128,7 @@ class DeviceManager:
                     break
                 except BleakError as exc:
                     last_error = exc
+                    log.warning("Unable to start BLE scan on adapter %s: %s", adapter or "default", exc)
                     self._scanner = None
 
             if self._scanner is None:
@@ -147,10 +160,6 @@ class DeviceManager:
                     log.warning("Unable to stop BLE scanner cleanly: %s", exc)
                 self._scanner = None
                 await asyncio.gather(heartbeat, return_exceptions=True)
-
-        for task in list(self._sessions.values()):
-            task.cancel()
-        await asyncio.gather(*self._sessions.values(), return_exceptions=True)
 
     async def _log_scan_heartbeat(self) -> None:
         """Periodically report what the adapter sees, to diagnose 'no satellite found'."""

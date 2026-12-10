@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import yaml
 from aiohttp import web
 
+from ble_central.adapters import AdapterSupervisor
 from ble_central.ble_client import DeviceManager
 from ble_central.db import DEFAULT_DB_PATH
 from ble_central.server import create_app
@@ -47,8 +49,10 @@ def load_config() -> dict:
         return yaml.safe_load(f)
 
 
-def create_ble_managers(ble_config: dict, data_queue: "asyncio.Queue[dict]") -> list[DeviceManager]:
-    """Create one independent scanner/connection pool per explicitly configured adapter."""
+def create_ble_managers(ble_config: dict, data_queue: "asyncio.Queue[dict]") -> list[DeviceManager | AdapterSupervisor]:
+    """Supervise hot-plug radios on Linux, or use the manually configured pools."""
+    if sys.platform == "linux" and ble_config.get("auto_adapters", False):
+        return [AdapterSupervisor(ble_config, data_queue)]
     configured_adapters = ble_config.get("adapters")
     if not configured_adapters:
         return [DeviceManager(ble_config, data_queue)]

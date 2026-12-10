@@ -1,6 +1,10 @@
 # Configuration for the BLE central / web dashboard app
 
 ble:
+  # Raspberry Pi: detect USB dongles every 2 s and use all of them in preference
+  # to the internal radio. Topology changes briefly reconnect all satellites.
+  # When true, adapter/adapters below are only used by Windows/manual mode.
+  auto_adapters: true
   # On Raspberry Pi, hci0 is the internal radio and hci1 is typically the USB adapter.
   # Verify with `bluetoothctl list` after plugging in the USB adapter.
   adapter: "hci1"
