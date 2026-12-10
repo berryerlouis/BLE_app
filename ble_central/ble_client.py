@@ -39,8 +39,8 @@ class DeviceManager:
         self._last_rssi_emit: dict[str, tuple[int, float]] = {}
         # Last BLE lifecycle state emitted per device: advertising/connecting/connected/subscribed/disconnected.
         self._link_state: dict[str, str] = {}
-        # WinRT (Windows) can't reliably resolve GATT services for two devices at once, and a BlueZ
-        # adapter handles one pending LE connection at a time: connect+discovery is serialized per adapter.
+        # WinRT (Windows) can't reliably resolve GATT services for two devices at once,
+        # so only one connect+discovery runs at a time even with multiple satellites.
         self._connect_lock = asyncio.Lock()
         self._dropped_messages = 0
         self._last_drop_log_time = 0.0
@@ -347,7 +347,10 @@ class DeviceManager:
             disconnected.set()
 
         client = BleakClient(device, disconnected_callback=on_disconnect, **client_options)
-        async with self._connect_lock:
+        if sys.platform == "win32":
+            async with self._connect_lock:
+                await client.connect(timeout=self._cfg.get("connect_timeout_s", 10))
+        else:
             await client.connect(timeout=self._cfg.get("connect_timeout_s", 10))
         try:
             self._seen_events.setdefault(address, asyncio.Event()).clear()

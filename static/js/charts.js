@@ -66,6 +66,34 @@ function peakRadius(thresholdDatasetIndex) {
   };
 }
 
+// Magnitude-only view starts at 0. Once aX/aY/aZ (signed) are shown, the g axis is centered on 0.
+const ACCEL_AXIS_INDEXES = [1, 2, 3];
+const ACCEL_CENTERING = {
+  id: 'accelCentering',
+  beforeUpdate(chart) {
+    const y = chart.options.scales.y;
+    const datasets = chart.data.datasets;
+    const axesVisible = ACCEL_AXIS_INDEXES.some((i) => chart.isDatasetVisible(i));
+    if (!axesVisible) {
+      y.min = 0;
+      delete y.max;
+      y.suggestedMin = 0;
+      y.suggestedMax = 15;
+      return;
+    }
+    let bound = 1;
+    datasets.forEach((d, i) => {
+      if (d.yAxisID === 'yRotation' || !chart.isDatasetVisible(i)) return;
+      for (const v of d.data) if (Number.isFinite(v) && Math.abs(v) > bound) bound = Math.abs(v);
+    });
+    bound = Math.ceil(bound * 1.05);
+    y.min = -bound;
+    y.max = bound;
+    delete y.suggestedMin;
+    delete y.suggestedMax;
+  },
+};
+
 export class ChartManager {
   constructor() {
     this.charts = null;
@@ -118,10 +146,10 @@ export class ChartManager {
     this.rafId = requestAnimationFrame(renderLoop);
   }
 
-  createChart(ctx, datasetsConfig, yAxisLabel = '', secondaryYAxisLabel = '', yAxisOptions = {}) {
+  createChart(ctx, datasetsConfig, yAxisLabel = '', secondaryYAxisLabel = '', yAxisOptions = {}, extraPlugins = []) {
     return new Chart(ctx, {
       type: 'line',
-      plugins: [TELEMETRY_OVERLAY],
+      plugins: [TELEMETRY_OVERLAY, ...extraPlugins],
       data: {
         labels: [],
         datasets: datasetsConfig.map((cfg) => ({
@@ -279,7 +307,7 @@ export class ChartManager {
     ];
 
     this.charts = {
-      accel: this.createChart(accelCanvas, accelDatasets, 'Pic accélération (g)', 'Vitesse angulaire (°/s)', { min: 0, suggestedMax: 15 }),
+      accel: this.createChart(accelCanvas, accelDatasets, 'Pic accélération (g)', 'Vitesse angulaire (°/s)', { min: 0, suggestedMax: 15 }, [ACCEL_CENTERING]),
       gyro: this.createChart(gyroCanvas, gyroDatasets, 'Vitesse angulaire (dps)', '', { min: 0, suggestedMax: 1000 }),
       temp: this.createChart(tempCanvas, tempDatasets, 'Température (°C)'),
     };
