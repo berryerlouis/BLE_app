@@ -173,7 +173,7 @@ class DeviceManager:
     async def _run_session(self, device: BLEDevice, name: str) -> None:
         """Keep a single satellite connected, retrying on disconnect until stop() is called."""
         delay = self._cfg["reconnect_delay_s"]
-        rediscover_timeout = self._cfg.get("rediscover_timeout_s", 30)
+        rediscover_timeout = self._cfg.get("rediscover_timeout_s", 2)
         address = device.address
         try:
             while not self._stop.is_set():
@@ -200,13 +200,20 @@ class DeviceManager:
                     await self._sleep(delay)
                     if self._stop.is_set():
                         break
-                # BlueZ removes silent devices from its cache, so reconnect only after a new
-                # advertisement has supplied a valid BLEDevice instance.
-                while not self._stop.is_set():
-                    if await self._wait_for_advertisement(address, rediscover_timeout):
-                        log.info("%s (%s) re-advertised, reconnecting", name, address)
-                        break
-                    log.info("%s (%s) silent for %ss; waiting for advertisement", name, address, rediscover_timeout)
+                elif sys.platform == "linux":
+                    # BlueZ keeps the device object right after a link loss and the kernel turns
+                    # Connect() into an accept-list connection fired by the controller on the very
+                    # first advertisement, which beats waiting for a de-duplicated scan report.
+                    log.info("%s (%s) link lost, reconnecting immediately", name, address)
+                    continue
+                # Prefer a fresh advertisement (BlueZ drops silent devices from its cache), but
+                # never wait for one indefinitely: BlueZ de-duplicates advertisements, so a satellite
+                # that re-advertises right after a drop can go unnoticed. After the timeout, try the
+                # last known device anyway; a missing device fails fast and the loop starts over.
+                if await self._wait_for_advertisement(address, rediscover_timeout):
+                    log.info("%s (%s) re-advertised, reconnecting", name, address)
+                else:
+                    log.info("%s (%s) silent for %ss; retrying with last known device", name, address, rediscover_timeout)
         finally:
             self._sessions.pop(address, None)
             self._seen_events.pop(address, None)
@@ -299,9 +306,12 @@ class DeviceManager:
         Older firmwares without this service just keep working without a reported version.
         """
         try:
-            payload = await client.read_gatt_char(self._cfg["firmware_version_char_uuid"])
+            payload = await asyncio.wait_for(
+                client.read_gatt_char(self._cfg["firmware_version_char_uuid"]),
+                timeout=self._cfg.get("gatt_setup_timeout_s", 3),
+            )
             version = bytes(payload).decode("utf-8", errors="replace").strip()
-        except (BleakError, KeyError) as exc:
+        except (asyncio.TimeoutError, BleakError, KeyError) as exc:
             log.info("Firmware version characteristic unavailable for %s (%s): %s", name, address, exc)
             return
         if not version:
@@ -439,36 +449,62 @@ class DeviceManager:
                     }
                 )
 
-            await self._start_notify(client, self._cfg["imu_data_char_uuid"], imu_handler)
-            await self._start_notify(client, self._cfg["battery_data_char_uuid"], battery_handler)
-            try:
-                await self._start_notify(client, self._cfg["battery_level_char_uuid"], battery_level_handler)
-            except (asyncio.TimeoutError, BleakError):
-                log.info("Standard battery characteristic is unavailable for %s (%s)", name, address)
+            parallel_setup = sys.platform == "linux"
 
-            if self._cfg.get("rssi_enabled", False):
+            async def setup_optional(char_uuid: str, handler, label: str) -> None:
                 try:
-                    await self._start_notify(client, self._cfg["rssi_char_uuid"], rssi_handler)
+                    await self._start_notify(client, char_uuid, handler)
                 except (asyncio.TimeoutError, BleakError):
-                    log.info("Live RSSI characteristic is unavailable for %s (%s)", name, address)
+                    log.info("%s characteristic is unavailable for %s (%s)", label, name, address)
 
-            # Offline-buffering (older firmwares won't expose these): subscribe to the replay
-            # channel, then push our clock so the satellite can timestamp/flush its backlog.
-            try:
-                await self._start_notify(client, self._cfg["imu_history_char_uuid"], imu_history_handler)
-                await self._start_notify(client, self._cfg["battery_history_char_uuid"], battery_history_handler)
-                await self._start_notify(client, self._cfg["sync_status_char_uuid"], sync_status_handler)
-                await self._sync_time(client, address, name)
-            except asyncio.TimeoutError:
-                log.warning(
-                    "Offline-buffering setup timed out for %s (%s); live telemetry remains active",
-                    name,
-                    address,
-                )
-            except BleakError as exc:
-                log.info("Offline-buffering is unavailable for %s (%s): %s", name, address, exc)
+            async def run_steps(steps) -> list:
+                if parallel_setup:
+                    return await asyncio.gather(*(step() for step in steps), return_exceptions=True)
+                return [await step() for step in steps]
 
-            await self._read_firmware_version(client, address, name)
+            async def setup_offline_buffering() -> None:
+                # Offline-buffering (older firmwares won't expose these): subscribe to the replay
+                # channel, then push our clock so the satellite can timestamp/flush its backlog.
+                try:
+                    results = await run_steps((
+                        lambda: self._start_notify(client, self._cfg["imu_history_char_uuid"], imu_history_handler),
+                        lambda: self._start_notify(client, self._cfg["battery_history_char_uuid"], battery_history_handler),
+                        lambda: self._start_notify(client, self._cfg["sync_status_char_uuid"], sync_status_handler),
+                    ))
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            raise result
+                    await self._sync_time(client, address, name)
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "Offline-buffering setup timed out for %s (%s); live telemetry remains active",
+                        name,
+                        address,
+                    )
+                except BleakError as exc:
+                    log.info("Offline-buffering is unavailable for %s (%s): %s", name, address, exc)
+
+            live_steps = (
+                lambda: self._start_notify(client, self._cfg["imu_data_char_uuid"], imu_handler),
+                lambda: self._start_notify(client, self._cfg["battery_data_char_uuid"], battery_handler),
+            )
+            optional_steps = [
+                lambda: setup_optional(self._cfg["battery_level_char_uuid"], battery_level_handler, "Standard battery"),
+                setup_offline_buffering,
+                lambda: self._read_firmware_version(client, address, name),
+            ]
+            if self._cfg.get("rssi_enabled", False):
+                optional_steps.append(lambda: setup_optional(self._cfg["rssi_char_uuid"], rssi_handler, "Live RSSI"))
+
+            # On BlueZ, run_steps issues the requests together: BlueZ serialises ATT requests itself,
+            # so this only removes the D-Bus round-trip latency between steps.
+            results = await run_steps((*live_steps, *optional_steps))
+            for index, result in enumerate(results):
+                if not isinstance(result, BaseException):
+                    continue
+                if index < len(live_steps):
+                    raise result
+                log.warning("GATT setup step failed for %s (%s): %s", name, address, result)
 
             self._emit_status(address, name, "subscribed")
 

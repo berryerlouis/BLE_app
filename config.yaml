@@ -48,8 +48,9 @@ ble:
   reconnect_delay_s: 1
   # Windows: always rediscover GATT services so firmware versions refresh after USB flashing.
   winrt_use_cached_services: false
-  # Max wait for a fresh advertisement before retrying a connection (BlueZ drops silent devices).
-  rediscover_timeout_s: 10
+  # Max wait for a fresh advertisement before retrying a connection with the last known device.
+  # Kept short because BlueZ de-duplicates advertisements and may not report a quick re-advertise.
+  rediscover_timeout_s: 2
   # Restart the BLE scan if no advertisement at all is received for this long (0 disables).
   scan_watchdog_s: 60
   # How often to log what the adapter sees while no satellite is found.
