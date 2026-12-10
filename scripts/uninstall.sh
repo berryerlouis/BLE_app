@@ -6,9 +6,21 @@ APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SERVICE_NAME="ble-central"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
+SUDOERS_FILE="/etc/sudoers.d/${SERVICE_NAME}-shutdown"
+
 if [ "$(id -u)" -ne 0 ]; then
   echo "Please run as root (sudo ./scripts/uninstall.sh)." >&2
   exit 1
+fi
+
+# This script deletes the match history database: ask first unless --yes is given.
+if [ "${1:-}" != "--yes" ]; then
+  echo "This will delete the service, the venv and ALL recorded data ($APP_DIR/data.db)."
+  read -r -p "Type 'yes' to continue: " answer
+  if [ "$answer" != "yes" ]; then
+    echo "Aborted."
+    exit 1
+  fi
 fi
 
 echo "==> Stopping and disabling systemd service..."
@@ -31,9 +43,10 @@ if command -v nmcli >/dev/null 2>&1; then
 fi
 
 rm -f /etc/NetworkManager/dnsmasq-shared.d/ble-imu-hotspot.conf
+rm -f "$SUDOERS_FILE"
 
 echo "==> Removing SQLite database..."
-rm -f "$APP_DIR/data.db"
+rm -f "$APP_DIR/data.db" "$APP_DIR/data.db-wal" "$APP_DIR/data.db-shm"
 
 echo "==> Removing Python virtual environment..."
 rm -rf "$APP_DIR/.venv"

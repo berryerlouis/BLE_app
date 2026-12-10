@@ -44,6 +44,7 @@ class DeviceManager:
         self._connect_lock = asyncio.Lock()
         self._dropped_messages = 0
         self._last_drop_log_time = 0.0
+        self._last_advertisement = time.monotonic()
 
     def stop(self) -> None:
         self._stop.set()
@@ -70,6 +71,7 @@ class DeviceManager:
         service_uuid = self._cfg["imu_service_uuid"].lower()
 
         def detection_callback(device: BLEDevice, advertisement_data) -> None:
+            self._last_advertisement = time.monotonic()
             name = (advertisement_data.local_name or device.name or "").strip()
             self._nearby[device.address] = name or "<no name>"
             # Advertisements often omit the name, so the service UUID is the reliable match.
@@ -125,11 +127,25 @@ class DeviceManager:
             log.info("Using Bluetooth adapter %s", active_adapter or "default")
 
             heartbeat = asyncio.create_task(self._log_scan_heartbeat())
+            watchdog_s = self._cfg.get("scan_watchdog_s", 60)
+            self._last_advertisement = time.monotonic()
             try:
-                await self._stop.wait()
+                # Restart the scan (and re-evaluate adapters) if the radio goes silent, e.g. a USB
+                # adapter was unplugged/replugged and BlueZ silently stopped delivering results.
+                while not self._stop.is_set():
+                    await self._sleep(5)
+                    if watchdog_s and time.monotonic() - self._last_advertisement > watchdog_s:
+                        if any(state in ("connected", "subscribed") for state in self._link_state.values()):
+                            continue  # a live GATT link proves the adapter is working
+                        log.warning("No BLE advertisement for %ss; restarting the scanner", watchdog_s)
+                        break
             finally:
                 heartbeat.cancel()
-                await self._scanner.stop()
+                try:
+                    await self._scanner.stop()
+                except Exception as exc:
+                    log.warning("Unable to stop BLE scanner cleanly: %s", exc)
+                self._scanner = None
                 await asyncio.gather(heartbeat, return_exceptions=True)
 
         for task in list(self._sessions.values()):
@@ -325,7 +341,11 @@ class DeviceManager:
             log.info("Connected to %s. Subscribing to notifications...", address)
 
             def imu_handler(_sender, data: bytearray) -> None:
-                item = ImuData.from_bytes(bytes(data)).to_dict()
+                try:
+                    item = ImuData.from_bytes(bytes(data)).to_dict()
+                except Exception as exc:
+                    log.warning("Invalid IMU data from %s (%s): %d bytes (%s)", name, address, len(data), exc)
+                    return
                 item.update(device_id=address, device_name=name)
                 self._enqueue(item)
 

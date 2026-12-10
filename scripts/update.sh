@@ -15,22 +15,33 @@ fi
 
 cd "$APP_DIR"
 
-echo "==> Fetching latest changes from origin/$BRANCH..."
-git fetch origin "$BRANCH"
+# Run git/pip as the repository owner: as root they would leave root-owned files in .git and
+# the venv, which breaks the in-app updater (running as that user) afterwards.
+APP_USER="${SUDO_USER:-$(stat -c '%U' "$APP_DIR")}"
+as_app_user() {
+  if [ "$APP_USER" = "root" ]; then
+    "$@"
+  else
+    sudo -u "$APP_USER" "$@"
+  fi
+}
 
-LOCAL="$(git rev-parse HEAD)"
-REMOTE="$(git rev-parse "origin/$BRANCH")"
+echo "==> Fetching latest changes from origin/$BRANCH..."
+as_app_user git fetch origin "$BRANCH"
+
+LOCAL="$(as_app_user git rev-parse HEAD)"
+REMOTE="$(as_app_user git rev-parse "origin/$BRANCH")"
 
 if [ "$LOCAL" == "$REMOTE" ]; then
   echo "Already up to date ($LOCAL)."
 else
   echo "==> Updating from $LOCAL to $REMOTE..."
   # --hard only discards changes to tracked files; secrets.yaml (git-ignored) is preserved.
-  git reset --hard "origin/$BRANCH"
+  as_app_user git reset --hard "origin/$BRANCH"
 
   if [ -x "$APP_DIR/.venv/bin/pip" ]; then
     echo "==> Reinstalling Python dependencies..."
-    "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
+    as_app_user "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
   fi
 fi
 
@@ -39,12 +50,19 @@ chmod +x "$APP_DIR/scripts/enable_bluetooth_adapters.sh"
 "$APP_DIR/scripts/enable_bluetooth_adapters.sh"
 
 echo "==> Restarting $SERVICE_NAME..."
-if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q "^${SERVICE_NAME}.service"; then
+# "systemctl cat" avoids piping into "grep -q": with pipefail, grep closing the pipe early
+# can make the pipeline fail and wrongly skip the restart.
+if command -v systemctl >/dev/null 2>&1 && systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>&1; then
   SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+  SUDOERS_FILE="/etc/sudoers.d/${SERVICE_NAME}-shutdown"
   sed \
     -e "s#/home/pi/BLE_app#${APP_DIR}#g" \
-    -e "s#User=pi#User=${SUDO_USER:-pi}#g" \
+    -e "s#User=pi#User=${APP_USER}#g" \
     "$APP_DIR/scripts/ble-central.service" > "$SERVICE_FILE"
+  sed "s#^pi ALL=#${APP_USER} ALL=#" \
+    "$APP_DIR/scripts/ble-central-shutdown.sudoers" > "$SUDOERS_FILE"
+  chmod 0440 "$SUDOERS_FILE"
+  visudo -cf "$SUDOERS_FILE"
   systemctl daemon-reload
   systemctl restart "$SERVICE_NAME"
 else

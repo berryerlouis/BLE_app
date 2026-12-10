@@ -11,17 +11,20 @@ Requires the `adafruit-nrfutil` and `pyserial` packages (see requirements.txt).
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Awaitable, Callable
 
 log = logging.getLogger("firmware")
 
 FIRMWARE_DIR = Path(__file__).resolve().parent.parent / "firmware"
+MAX_FIRMWARE_SIZE = 20 * 1024 * 1024
 
 # Expected naming convention for uploaded/committed packages, e.g. "IMU_Capture-1.2.0.zip".
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -116,6 +119,10 @@ def save_firmware(filename: str, data: bytes) -> str:
         raise FlashError("Le firmware doit être un paquet .zip (DFU), généré par la compilation Arduino")
     if not data:
         raise FlashError("Fichier vide")
+    if len(data) > MAX_FIRMWARE_SIZE:
+        raise FlashError("Fichier trop volumineux")
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise FlashError("Le fichier n'est pas une archive zip valide")
     (FIRMWARE_DIR / safe_name).write_bytes(data)
     return safe_name
 
@@ -238,7 +245,9 @@ async def transfer_firmware(bootloader_port: str, zip_path: Path, progress_cb: P
 
     percent = 25
     assert proc.stdout is not None
-    try:
+
+    async def stream_output() -> int:
+        nonlocal percent
         async for raw_line in proc.stdout:
             line = raw_line.decode(errors="replace").strip()
             if not line:
@@ -246,9 +255,14 @@ async def transfer_firmware(bootloader_port: str, zip_path: Path, progress_cb: P
             log.info("nrfutil: %s", line)
             percent = min(95, percent + 2)
             await progress_cb("flashing", line, percent)
-        returncode = await asyncio.wait_for(proc.wait(), timeout=NRFUTIL_TIMEOUT_S)
+        return await proc.wait()
+
+    # The timeout must cover the output loop too: a hung nrfutil never closes stdout.
+    try:
+        returncode = await asyncio.wait_for(stream_output(), timeout=NRFUTIL_TIMEOUT_S)
     except asyncio.TimeoutError:
         proc.kill()
+        await proc.wait()
         raise FlashError("La mise à jour a dépassé le délai imparti")
 
     if returncode != 0:

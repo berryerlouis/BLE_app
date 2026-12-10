@@ -12,10 +12,12 @@ import os
 import platform
 import shutil
 import subprocess
+import tempfile
 import time
 import zipfile
 from collections import deque
 from pathlib import Path
+from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
 
@@ -41,14 +43,18 @@ def create_app(
     telemetry_config: dict | None = None,
 ) -> web.Application:
     telemetry_config = telemetry_config or {}
-    app = web.Application(middlewares=[_user_action_middleware, _static_no_cache_middleware])
+    app = web.Application(
+        middlewares=[_same_origin_middleware, _user_action_middleware, _static_no_cache_middleware]
+    )
     app["websockets"] = set()
+    app["background_tasks"] = set()
     app["data_queue"] = data_queue
     app["db_queue"] = asyncio.Queue()
     app["websocket_imu_interval_s"] = telemetry_config.get("websocket_imu_interval_ms", 200) / 1000
     app["persistence_imu_interval_s"] = telemetry_config.get("persistence_imu_interval_ms", 200) / 1000
     app["last_websocket_imu"] = {}
     app["last_persisted_imu"] = {}
+    app["last_summary_enqueued"] = {}
     app["logs_dir"] = Path(logs_dir)
     app["db_path"] = Path(db_path)
     app["devices"] = {}  # device_id -> summary dict
@@ -113,11 +119,46 @@ def create_app(
     app.on_startup.append(_load_persisted_state)
     app.on_startup.append(_start_broadcaster)
     app.on_startup.append(_start_db_writer)
-    app.on_cleanup.append(_stop_db_writer)
+    # Cleanup runs in registration order: stop producers (broadcaster) before the DB writer so
+    # nothing is queued after the final flush, and close the database last.
     app.on_cleanup.append(_stop_broadcaster)
+    app.on_cleanup.append(_stop_db_writer)
     app.on_shutdown.append(_close_websockets)
     app.on_cleanup.append(_close_db)
     return app
+
+
+def _spawn_background(app: web.Application, coro) -> asyncio.Task:
+    """Run a fire-and-forget coroutine while keeping a strong reference so it can't be garbage-collected."""
+    task = asyncio.create_task(coro)
+    app["background_tasks"].add(task)
+    task.add_done_callback(app["background_tasks"].discard)
+    return task
+
+
+async def _read_json_object(request: web.Request) -> dict | None:
+    """Parse the request body as a JSON object; None when it is missing, malformed or not an object."""
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+@web.middleware
+async def _same_origin_middleware(request: web.Request, handler):
+    """Rejects cross-site browser requests (CSRF / cross-site websocket hijacking).
+
+    The API has no authentication and can power off the Pi or flash satellites, so any web page
+    open in a browser on the same Wi-Fi must not be able to call it. Browsers always send an
+    Origin header on cross-origin POST/DELETE/PUT and websocket requests.
+    """
+    origin = request.headers.get("Origin")
+    if origin and (request.method != "GET" or request.path == "/ws"):
+        if urlparse(origin).netloc != request.host:
+            log.warning("Rejected cross-origin %s %s from origin %s", request.method, request.path, origin)
+            return web.json_response({"error": "Origine non autorisée"}, status=403)
+    return await handler(request)
 
 
 @web.middleware
@@ -149,23 +190,34 @@ async def _user_action_middleware(request: web.Request, handler):
 
 
 async def export_logs_handler(request: web.Request) -> web.StreamResponse:
-    """Zips up the application/user-action logs and the SQLite database so someone on-site
-    can download and send them back for offline retesting/analysis (no remote access needed).
+    """Zips up the application/user-action logs and a consistent snapshot of the SQLite database
+    so someone on-site can download and send them back for offline retesting/analysis.
     """
     logs_dir: Path = request.app["logs_dir"]
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        if logs_dir.is_dir():
-            for log_file in sorted(logs_dir.glob("*.log*")):
-                zf.write(log_file, arcname=f"logs/{log_file.name}")
-        db_path: Path = request.app["db_path"]
-        if db_path.is_file():
-            zf.write(db_path, arcname=db_path.name)
-    buffer.seek(0)
+    db_path: Path = request.app["db_path"]
+    snapshot_dir = tempfile.mkdtemp(prefix="ble_export_")
+    try:
+        snapshot_path = Path(snapshot_dir) / db_path.name
+        # A raw copy of data.db would miss the WAL file; the backup API yields a coherent snapshot.
+        await request.app["db"].backup_to(snapshot_path)
+
+        def build_zip() -> bytes:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                if logs_dir.is_dir():
+                    for log_file in sorted(logs_dir.glob("*.log*")):
+                        zf.write(log_file, arcname=f"logs/{log_file.name}")
+                if snapshot_path.is_file():
+                    zf.write(snapshot_path, arcname=db_path.name)
+            return buffer.getvalue()
+
+        body = await asyncio.to_thread(build_zip)
+    finally:
+        shutil.rmtree(snapshot_dir, ignore_errors=True)
 
     filename = f"ble_app_logs_{time.strftime('%Y%m%d_%H%M%S')}.zip"
     return web.Response(
-        body=buffer.getvalue(),
+        body=body,
         content_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -254,7 +306,7 @@ async def system_shutdown_handler(request: web.Request) -> web.Response:
             log.exception("Unable to request Raspberry Pi shutdown")
 
     log.warning("Raspberry Pi shutdown requested from %s", request.remote)
-    asyncio.create_task(shutdown_host())
+    _spawn_background(request.app, shutdown_host())
     return web.json_response({"shutting_down": True})
 
 
@@ -349,7 +401,7 @@ async def delete_device_handler(request: web.Request) -> web.Response:
     while not queue.empty():
         pending.append(queue.get_nowait())
     for entry in pending:
-        if entry[0] != device_id:
+        if entry is None or entry[0] != device_id:
             queue.put_nowait(entry)
 
     await app["db"].hide_device(device_id)
@@ -359,6 +411,7 @@ async def delete_device_handler(request: web.Request) -> web.Response:
         app["alert_active"].pop(key, None)
     app["last_websocket_imu"].pop(device_id, None)
     app["last_persisted_imu"].pop(device_id, None)
+    app["last_summary_enqueued"].pop(device_id, None)
 
     await _broadcast_message(
         app, {"type": "device_deleted", "device_id": device_id, "timestamp": time.time()}
@@ -368,9 +421,8 @@ async def delete_device_handler(request: web.Request) -> web.Response:
 
 async def set_device_label_handler(request: web.Request) -> web.Response:
     device_id = request.match_info["device_id"]
-    try:
-        body = await request.json()
-    except json.JSONDecodeError:
+    body = await _read_json_object(request)
+    if body is None:
         return web.json_response({"error": "Corps JSON invalide"}, status=400)
 
     name = str(body.get("name", "")).strip()
@@ -383,8 +435,9 @@ async def set_device_label_handler(request: web.Request) -> web.Response:
     if not 0 <= number <= 1000:
         return web.json_response({"error": "Le numéro doit être compris entre 0 et 1000"}, status=400)
 
-    devices = request.app["devices"]
-    summary = devices.setdefault(device_id, {"device_id": device_id, "connected": False, "state": "disconnected"})
+    summary = request.app["devices"].get(device_id)
+    if summary is None:
+        return web.json_response({"error": "Satellite inconnu"}, status=404)
     summary["label_name"] = name
     summary["label_number"] = number
 
@@ -408,9 +461,8 @@ async def get_global_thresholds_handler(request: web.Request) -> web.Response:
 
 
 async def set_global_thresholds_handler(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-    except json.JSONDecodeError:
+    body = await _read_json_object(request)
+    if body is None:
         return web.json_response({"error": "Corps JSON invalide"}, status=400)
 
     limits = {"impact_threshold": (MAX_IMPACT_THRESHOLD, "g"), "rotation_threshold": (MAX_ROTATION_THRESHOLD, "deg/s")}
@@ -492,10 +544,7 @@ async def active_session_handler(request: web.Request) -> web.Response:
 
 
 async def create_session_handler(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
+    body = await _read_json_object(request) or {}
 
     name = str(body.get("name", "")).strip()
     if not name:
@@ -542,13 +591,18 @@ async def update_session_handler(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "session_id invalide"}, status=400)
 
-    try:
-        body = await request.json()
-    except Exception:
+    body = await _read_json_object(request)
+    if body is None:
         return web.json_response({"error": "Corps JSON invalide"}, status=400)
 
     name = body.get("name")
     notes = body.get("notes")
+    if name is not None:
+        name = str(name).strip()
+        if not name:
+            return web.json_response({"error": "Le nom est requis"}, status=400)
+    if notes is not None:
+        notes = str(notes).strip()
     updated = await request.app["db"].update_session(session_id, name=name, notes=notes)
     if not updated:
         return web.json_response({"error": "Session introuvable"}, status=404)
@@ -700,7 +754,17 @@ async def upload_firmware_handler(request: web.Request) -> web.Response:
         return web.json_response({"error": "Fichier manquant"}, status=400)
 
     filename = field.filename or "firmware.zip"
-    data = await field.read(decode=False)
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await field.read_chunk()
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > firmware.MAX_FIRMWARE_SIZE:
+            return web.json_response({"error": "Fichier trop volumineux"}, status=413)
+        chunks.append(chunk)
+    data = b"".join(chunks)
     try:
         saved_name = firmware.save_firmware(filename, data)
     except firmware.FlashError as exc:
@@ -727,9 +791,8 @@ async def flash_all_firmware_handler(request: web.Request) -> web.Response:
     Bootloaders are entered one by one so each re-enumerated serial port remains associated
     with its original satellite. Once prepared, independent DFU transfers run concurrently.
     """
-    try:
-        body = await request.json()
-    except Exception:
+    body = await _read_json_object(request)
+    if body is None:
         return web.json_response({"error": "Corps JSON invalide"}, status=400)
 
     filename = str(body.get("filename", "")).strip()
@@ -800,7 +863,7 @@ async def flash_all_firmware_handler(request: web.Request) -> web.Response:
         finally:
             firmware_lock.release()
 
-    asyncio.create_task(run_flash_all())
+    _spawn_background(app, run_flash_all())
     return web.json_response({"started": True, "ports": ports}, status=202)
 
 
@@ -840,10 +903,12 @@ def _update_state(app: web.Application, item: dict) -> list[dict]:
     for key in GLOBAL_THRESHOLD_KEYS:
         summary.setdefault(key, app["global_thresholds"][key])
 
-    # Attach current session_id to incoming item
+    # Attach the current session_id to the incoming item. A replayed sample recorded before the
+    # active session started belongs to no session of this run: tag it None so it isn't stored in it.
     active_session = app.get("active_session")
     if active_session:
-        item["session_id"] = active_session["id"]
+        recorded_before_session = is_historical and (item.get("timestamp") or 0) < active_session["start_time"]
+        item["session_id"] = None if recorded_before_session else active_session["id"]
 
     alert_events = []
     msg_type = item["type"]
@@ -864,17 +929,27 @@ def _update_state(app: web.Application, item: dict) -> list[dict]:
             if "rssi" in item:
                 summary["rssi"] = item["rssi"]
         magnitude = math.sqrt(item["aX"] ** 2 + item["aY"] ** 2 + item["aZ"] ** 2)
-        # A latched alert is refreshed on each new impact (threshold re-crossed) and on a higher peak within one.
+        # Live samples keep a latched alert that is refreshed on each new impact (threshold re-crossed)
+        # and on a higher peak within one. Replayed samples are tracked on their own edge detector and
+        # never touch the live alert state, since they describe the past.
         above = magnitude >= summary["impact_threshold"]
-        was_above = app["alert_active"].get((device_id, "impact"), False)
-        app["alert_active"][(device_id, "impact")] = above
-        if above and (not summary.get("impact_alert") or not was_above or magnitude > summary.get("impact_value", 0)):
-            summary["impact_alert"] = True
-            summary["impact_value"] = magnitude
+        impact_key = (device_id, "impact", "hist") if is_historical else (device_id, "impact")
+        was_above = app["alert_active"].get(impact_key, False)
+        app["alert_active"][impact_key] = above
+        if is_historical:
+            fire_impact = above and not was_above
+        else:
+            fire_impact = above and (
+                not summary.get("impact_alert") or not was_above or magnitude > summary.get("impact_value", 0)
+            )
+            if fire_impact:
+                summary["impact_alert"] = True
+                summary["impact_value"] = magnitude
+        if fire_impact:
             alert_events.append({
                 "type": "impact",
                 "device_id": device_id,
-                "session_id": active_session["id"] if active_session else None,
+                "session_id": item.get("session_id"),
                 "impact_value": magnitude,
                 "impact_threshold": summary["impact_threshold"],
                 "timestamp": item.get("timestamp", time.time()),
@@ -883,19 +958,25 @@ def _update_state(app: web.Application, item: dict) -> list[dict]:
         rotation_magnitude = math.sqrt(item["gX"] ** 2 + item["gY"] ** 2 + item["gZ"] ** 2)
         rotation_alert_enabled = app["global_thresholds"][ROTATION_ALERT_KEY]
         rotation_above = rotation_alert_enabled and rotation_magnitude >= summary["rotation_threshold"]
-        rotation_was_above = app["alert_active"].get((device_id, "rotation"), False)
-        app["alert_active"][(device_id, "rotation")] = rotation_above
-        if rotation_above and (
-            not summary.get("rotation_alert")
-            or not rotation_was_above
-            or rotation_magnitude > summary.get("rotation_value", 0)
-        ):
-            summary["rotation_alert"] = True
-            summary["rotation_value"] = rotation_magnitude
+        rotation_key = (device_id, "rotation", "hist") if is_historical else (device_id, "rotation")
+        rotation_was_above = app["alert_active"].get(rotation_key, False)
+        app["alert_active"][rotation_key] = rotation_above
+        if is_historical:
+            fire_rotation = rotation_above and not rotation_was_above
+        else:
+            fire_rotation = rotation_above and (
+                not summary.get("rotation_alert")
+                or not rotation_was_above
+                or rotation_magnitude > summary.get("rotation_value", 0)
+            )
+            if fire_rotation:
+                summary["rotation_alert"] = True
+                summary["rotation_value"] = rotation_magnitude
+        if fire_rotation:
             alert_events.append({
                 "type": "rotation",
                 "device_id": device_id,
-                "session_id": active_session["id"] if active_session else None,
+                "session_id": item.get("session_id"),
                 "rotation_value": rotation_magnitude,
                 "rotation_threshold": summary["rotation_threshold"],
                 "timestamp": item.get("timestamp", time.time()),
@@ -963,68 +1044,85 @@ async def _refresh_all_firmware_status(app: web.Application) -> None:
         )
 
 
+SUMMARY_SAVE_INTERVAL_S = 2.0
+DB_WRITE_RETRIES = 3
+
+
 def _persist_state(app: web.Application, device_id: str, item: dict) -> None:
-    active_session = app.get("active_session")
-    session_id = active_session["id"] if active_session else None
-    summary_copy = dict(app["devices"].get(device_id, {}))
+    # Replayed samples may carry an explicit session (or None when recorded before the active one).
+    if "session_id" in item:
+        session_id = item["session_id"]
+    else:
+        active_session = app.get("active_session")
+        session_id = active_session["id"] if active_session else None
+
+    # The device summary is a large JSON blob: persist it on every control/alert message but
+    # at most every SUMMARY_SAVE_INTERVAL_S for high-rate IMU samples.
+    summary_copy = None
+    now = time.monotonic()
+    last_saved = app["last_summary_enqueued"]
+    if item.get("type") != "imu" or now - last_saved.get(device_id, 0.0) >= SUMMARY_SAVE_INTERVAL_S:
+        last_saved[device_id] = now
+        summary_copy = dict(app["devices"].get(device_id, {}))
     app["db_queue"].put_nowait((device_id, summary_copy, item, session_id))
 
 
+async def _write_batch(db: Database, devices: dict[str, dict], logs: list) -> None:
+    for attempt in range(1, DB_WRITE_RETRIES + 1):
+        try:
+            for dev_id, summary in devices.items():
+                await db.save_device(dev_id, summary)
+            if logs:
+                await db.append_logs_batch(logs)
+            return
+        except Exception:
+            log.exception("Error in database batch writer (attempt %d/%d)", attempt, DB_WRITE_RETRIES)
+            await asyncio.sleep(0.5 * attempt)
+    log.error("Dropping a batch of %d log entries after repeated database errors", len(logs))
+
+
 async def _db_batch_writer(app: web.Application) -> None:
-    """Efficient background worker that batches incoming device summaries and logs into SQLite."""
+    """Efficient background worker that batches incoming device summaries and logs into SQLite.
+
+    A ``None`` entry in the queue is the shutdown sentinel: everything queued before it is flushed.
+    """
     db: Database = app["db"]
     queue: asyncio.Queue = app["db_queue"]
+    stopping = False
 
-    while True:
+    while not stopping:
         try:
-            # Wait for the first item
             first_item = await queue.get()
+            if first_item is None:
+                return
             batch = [first_item]
-            
+
             # Drain up to 200 items or 50ms timeout
             start_drain = time.monotonic()
             while len(batch) < 200 and (time.monotonic() - start_drain) < 0.05:
                 try:
                     item = queue.get_nowait()
-                    batch.append(item)
                 except asyncio.QueueEmpty:
                     break
+                if item is None:
+                    stopping = True
+                    break
+                batch.append(item)
 
-            # Deduplicate latest device summaries
+            # Keep only the latest summary of each device
             devices_to_save: dict[str, dict] = {}
             logs_to_append: list[tuple[str, dict, int | None]] = []
-
             for dev_id, summary, payload, sess_id in batch:
                 if summary:
                     devices_to_save[dev_id] = summary
                 logs_to_append.append((dev_id, payload, sess_id))
 
-            # Batch execute in worker thread
-            try:
-                for dev_id, summary in devices_to_save.items():
-                    await db.save_device(dev_id, summary)
-                if logs_to_append:
-                    await db.append_logs_batch(logs_to_append)
-            except Exception:
-                log.exception("Error in database batch writer")
+            await _write_batch(db, devices_to_save, logs_to_append)
 
             # Small yield to let event loop handle network/websocket packets
             await asyncio.sleep(0.01)
-
         except asyncio.CancelledError:
-            # Drain remaining items on shutdown
-            remaining_logs = []
-            while not queue.empty():
-                try:
-                    dev_id, summary, payload, sess_id = queue.get_nowait()
-                    if summary:
-                        await db.save_device(dev_id, summary)
-                    remaining_logs.append((dev_id, payload, sess_id))
-                except Exception:
-                    break
-            if remaining_logs:
-                await db.append_logs_batch(remaining_logs)
-            break
+            raise
         except Exception:
             log.exception("Unexpected error in DB writer loop")
             await asyncio.sleep(0.1)
@@ -1036,12 +1134,15 @@ async def _start_db_writer(app: web.Application) -> None:
 
 async def _stop_db_writer(app: web.Application) -> None:
     task = app.get("db_writer_task")
-    if task:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    if not task:
+        return
+    app["db_queue"].put_nowait(None)
+    try:
+        await asyncio.wait_for(task, timeout=15)
+    except asyncio.TimeoutError:
+        log.warning("Database writer did not flush in time; cancelling it")
+    except asyncio.CancelledError:
+        pass
 
 
 async def _broadcast_message(app: web.Application, item: dict) -> None:
@@ -1075,7 +1176,9 @@ async def _process_item(app: web.Application, item: dict) -> None:
     alert_events = _update_state(app, item)
     device_id = item.get("device_id")
     if device_id:
-        if _should_emit_imu(app["last_persisted_imu"], item, app["persistence_imu_interval_s"]):
+        # Never thin out a sample that crossed a threshold: peaks must survive in the history.
+        is_peak = item.get("type") == "imu" and _crosses_threshold(app, device_id, item)
+        if is_peak or _should_emit_imu(app["last_persisted_imu"], item, app["persistence_imu_interval_s"]):
             _persist_state(app, device_id, item)
     broadcast_item = item
     if item.get("type") == "firmware_version" and device_id:
@@ -1093,6 +1196,19 @@ async def _process_item(app: web.Application, item: dict) -> None:
         await _broadcast_message(app, alert_event)
 
 
+def _crosses_threshold(app: web.Application, device_id: str, item: dict) -> bool:
+    summary = app["devices"].get(device_id)
+    if not summary:
+        return False
+    magnitude = math.sqrt(item["aX"] ** 2 + item["aY"] ** 2 + item["aZ"] ** 2)
+    return magnitude >= summary.get("impact_threshold", DEFAULT_IMPACT_THRESHOLD)
+
+
+# Samples arrive with some jitter: a strict "< interval" test turns a 100 ms stream with a 200 ms
+# interval into 300 ms. Accept samples slightly earlier than the nominal interval.
+SAMPLING_TOLERANCE = 0.9
+
+
 def _should_emit_imu(last_emit: dict[str, float], item: dict, interval_s: float) -> bool:
     """Always pass control/events; sample only high-rate live IMU telemetry per device."""
     if item.get("type") != "imu" or item.get("historical"):
@@ -1101,7 +1217,7 @@ def _should_emit_imu(last_emit: dict[str, float], item: dict, interval_s: float)
     if not device_id:
         return True
     now = time.monotonic()
-    if now - last_emit.get(device_id, 0.0) < interval_s:
+    if now - last_emit.get(device_id, 0.0) < interval_s * SAMPLING_TOLERANCE:
         return False
     last_emit[device_id] = now
     return True

@@ -50,6 +50,8 @@ ble:
   winrt_use_cached_services: false
   # Max wait for a fresh advertisement before retrying a connection (BlueZ drops silent devices).
   rediscover_timeout_s: 10
+  # Restart the BLE scan if no advertisement at all is received for this long (0 disables).
+  scan_watchdog_s: 60
   # How often to log what the adapter sees while no satellite is found.
   scan_heartbeat_s: 30
 

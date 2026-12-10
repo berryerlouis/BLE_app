@@ -15,10 +15,17 @@ import time
 from pathlib import Path
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data.db"
-MAX_LOG_ENTRIES_PER_DEVICE = 2000
 DEFAULT_IMPACT_THRESHOLD = 8.0  # g, magnitude of the acceleration vector
 DEFAULT_ROTATION_THRESHOLD = 800.0  # degrees/s, magnitude of the gyro vector
 PREVIOUS_DEFAULT_ROTATION_THRESHOLD = 200.0
+# Keeps the most recent `limit` entries (a long session must not lose its latest data), oldest first.
+_LATEST_DEVICE_LOGS_QUERY = """
+    SELECT payload FROM (
+        SELECT id, payload FROM logs
+        WHERE session_id = ? AND device_id = ?
+        ORDER BY id DESC LIMIT ?
+    ) ORDER BY id ASC
+"""
 
 
 class Database:
@@ -214,7 +221,23 @@ class Database:
     # =========================================================================
 
     async def get_active_session(self) -> dict | None:
-        return await asyncio.get_running_loop().run_in_executor(None, self._get_active_session_sync)
+        return await asyncio.get_running_loop().run_in_executor(None, self._get_active_session_locked)
+
+    def _get_active_session_locked(self) -> dict | None:
+        with self._lock:
+            return self._get_active_session_sync()
+
+    async def backup_to(self, destination: Path | str) -> None:
+        """Write a consistent snapshot (including pending WAL content) to `destination`."""
+        await asyncio.get_running_loop().run_in_executor(None, self._backup_sync, str(destination))
+
+    def _backup_sync(self, destination: str) -> None:
+        with self._lock:
+            target = sqlite3.connect(destination)
+            try:
+                self._conn.backup(target)
+            finally:
+                target.close()
 
     async def end_active_sessions(self) -> None:
         await asyncio.get_running_loop().run_in_executor(None, self._end_active_sessions_sync)
@@ -233,7 +256,7 @@ class Database:
     def _list_sessions_sync(self) -> list[dict]:
         with self._lock:
             query = """
-                SELECT 
+                SELECT
                     s.id,
                     s.name,
                     s.start_time,
@@ -241,12 +264,10 @@ class Database:
                     s.is_active,
                     s.created_at,
                     s.notes,
-                    COUNT(l.id) AS log_count,
-                    COUNT(DISTINCT l.device_id) AS device_count,
-                    COUNT(CASE WHEN l.msg_type = 'impact' THEN 1 END) AS impact_count
+                    (SELECT COUNT(*) FROM logs l WHERE l.session_id = s.id) AS log_count,
+                    (SELECT COUNT(DISTINCT l.device_id) FROM logs l WHERE l.session_id = s.id) AS device_count,
+                    (SELECT COUNT(*) FROM logs l WHERE l.session_id = s.id AND l.msg_type = 'impact') AS impact_count
                 FROM sessions s
-                LEFT JOIN logs l ON s.id = l.session_id
-                GROUP BY s.id
                 ORDER BY s.id DESC
             """
             rows = self._conn.execute(query).fetchall()
@@ -301,7 +322,7 @@ class Database:
         with self._lock:
             now = time.time()
             self._conn.execute(
-                "UPDATE sessions SET is_active = 0, end_time = ? WHERE id = ?",
+                "UPDATE sessions SET is_active = 0, end_time = COALESCE(end_time, ?) WHERE id = ?",
                 (now, session_id),
             )
             self._conn.commit()
@@ -360,10 +381,9 @@ class Database:
 
     def _delete_session_sync(self, session_id: int) -> bool:
         with self._lock:
-            row = self._conn.execute("SELECT is_active FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            row = self._conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if not row:
                 return False
-            was_active = bool(row["is_active"])
             self._conn.execute("DELETE FROM logs WHERE session_id = ?", (session_id,))
             self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             self._conn.commit()
@@ -423,7 +443,7 @@ class Database:
                 "summary = excluded.summary, label_name = excluded.label_name, "
                 "label_number = excluded.label_number, impact_threshold = excluded.impact_threshold, "
                 "impact_alert = excluded.impact_alert, rotation_threshold = excluded.rotation_threshold, "
-                "rotation_alert = excluded.rotation_alert",
+                "rotation_alert = excluded.rotation_alert, hidden = 0",
                 (
                     device_id,
                     json.dumps(summary),
@@ -549,11 +569,7 @@ class Database:
                 session_id = active["id"]
 
             rows = self._conn.execute(
-                """
-                SELECT payload FROM logs 
-                WHERE session_id = ? AND device_id = ? 
-                ORDER BY id ASC LIMIT ?
-                """,
+                _LATEST_DEVICE_LOGS_QUERY,
                 (session_id, device_id, limit),
             ).fetchall()
             return [json.loads(row["payload"]) for row in rows]
@@ -577,11 +593,7 @@ class Database:
                 session_id = active["id"]
 
             rows = self._conn.execute(
-                """
-                SELECT payload FROM logs 
-                WHERE session_id = ? AND device_id = ? 
-                ORDER BY id ASC LIMIT ?
-                """,
+                _LATEST_DEVICE_LOGS_QUERY,
                 (session_id, device_id, limit),
             ).fetchall()
             if not rows:

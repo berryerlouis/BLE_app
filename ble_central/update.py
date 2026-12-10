@@ -72,8 +72,18 @@ async def check_update() -> dict:
     }
 
 
+_apply_lock = asyncio.Lock()
+
+
 async def apply_update() -> dict:
     """Reset the working tree to origin/main, reinstall deps, then exit so systemd restarts us."""
+    if _apply_lock.locked():
+        raise RuntimeError("an update is already in progress")
+    async with _apply_lock:
+        return await _apply_update()
+
+
+async def _apply_update() -> dict:
     fetch_code, _, fetch_err = await _run("git", "fetch", "origin", GIT_BRANCH, timeout=FETCH_TIMEOUT_S * 4)
     if fetch_code != 0:
         raise RuntimeError(f"git fetch failed: {fetch_err}")

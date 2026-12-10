@@ -118,6 +118,9 @@ async def main() -> None:
         elif shutdown_task in done:
             log.info("Graceful shutdown requested; disconnecting BLE satellites.")
         else:
+            for task in done:
+                if not task.cancelled() and task.exception() is not None:
+                    log.error("A BLE adapter manager crashed", exc_info=task.exception())
             log.error("A BLE adapter manager stopped; disconnecting all satellites.")
     except asyncio.CancelledError:
         pass

@@ -51,7 +51,7 @@ BLE_app/
 │   ├── install.sh           # installation système + venv + base de données + service
 │   ├── setup_ap.sh          # création du hotspot Wi‑Fi via NetworkManager
 │   ├── ble-central.service  # service systemd
-│   ├── uninstall.sh         # suppression du service, du venv et de la base SQLite
+│   ├── uninstall.sh         # suppression du service, du venv et de la base SQLite (confirmation, ou `--yes`)
 │   └── update.sh            # mise à jour manuelle du dépôt
 ├── static/
 │   ├── index.html
@@ -133,6 +133,7 @@ Le fichier [config.yaml](config.yaml) contient les paramètres applicatifs, nota
 - `telemetry.websocket_imu_interval_ms` / `telemetry.persistence_imu_interval_ms`: cadence maximale
   par satellite envoyée au dashboard et sauvegardée dans SQLite (200 ms, soit 5 Hz par défaut)
 - `ble.connect_timeout_s`: durée maximale d'une tentative de connexion GATT avant une nouvelle tentative
+- `ble.scan_watchdog_s`: redémarre le scan BLE si aucune annonce n'est reçue pendant cette durée (60 s par défaut, `0` pour désactiver)
 - `ble.winrt_use_cached_services`: réutilise sous Windows le cache GATT pour accélérer les connexions; passez-le à `false` après une modification des services du firmware
 - `web.host` / `web.port`: adresse d’écoute et port du serveur web
 - `wifi_ap.ssid` / `wifi_ap.interface`: SSID et interface du hotspot
@@ -275,6 +276,17 @@ python -m venv .venv
 pip install -r requirements.txt
 python main.py
 ```
+
+Tests unitaires :
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+Les requêtes d'écriture (POST/PUT/DELETE) et le WebSocket sont refusés (403) lorsque l'en-tête
+`Origin` du navigateur ne correspond pas à l'hôte du dashboard, pour empêcher une autre page web
+d'éteindre le Pi ou de lancer une mise à jour.
 
 Ouvrez ensuite :
 
