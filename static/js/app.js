@@ -1,15 +1,15 @@
 /**
  * Main Application Orchestrator
  */
-import { CONFIG } from './config.js?v=20261110-ui';
-import { api } from './api.js?v=20261110-ui';
-import { state } from './state.js?v=20261110-ui';
-import { wsClient } from './websocket.js?v=20261110-ui';
-import { ChartManager } from './charts.js?v=20261110-ui';
-import { ModalView } from './views/modalView.js?v=20261110-ui';
-import { DashboardView } from './views/dashboardView.js?v=20261110-ui';
-import { PlayerView } from './views/playerView.js?v=20261110-ui';
-import { progressBar, sessionLoader } from './utils.js?v=20261110-ui';
+import { CONFIG } from './config.js?v=20261210-ui';
+import { api } from './api.js?v=20261210-ui';
+import { state } from './state.js?v=20261210-ui';
+import { wsClient } from './websocket.js?v=20261210-ui';
+import { ChartManager } from './charts.js?v=20261210-ui';
+import { ModalView } from './views/modalView.js?v=20261210-ui';
+import { DashboardView } from './views/dashboardView.js?v=20261210-ui';
+import { PlayerView } from './views/playerView.js?v=20261210-ui';
+import { progressBar, sessionLoader } from './utils.js?v=20261210-ui';
 
 class App {
   constructor() {
@@ -44,10 +44,11 @@ class App {
     this.footerAuthor = document.getElementById('footer-author');
     this.updateStatus = document.getElementById('update-status');
     this.systemStatsBtn = document.getElementById('system-stats-btn');
-    this.systemStatsPanel = document.getElementById('system-stats-panel');
     this.systemHostname = document.getElementById('system-hostname');
     this.systemCpu = document.getElementById('system-cpu');
+    this.systemCpuBar = document.getElementById('system-cpu-bar');
     this.systemMemory = document.getElementById('system-memory');
+    this.systemMemoryBar = document.getElementById('system-memory-bar');
     this.systemDisk = document.getElementById('system-disk');
     this.systemUptime = document.getElementById('system-uptime');
     this.systemStatsError = document.getElementById('system-stats-error');
@@ -58,9 +59,8 @@ class App {
 
   initSystemControls() {
     this.systemStatsBtn?.addEventListener('click', async () => {
-      const isHidden = this.systemStatsPanel?.classList.contains('hidden');
-      this.systemStatsPanel?.classList.toggle('hidden', !isHidden);
-      if (isHidden) await this.refreshSystemStats();
+      this.modalView.showSystemModal();
+      await this.refreshSystemStats();
     });
     this.systemShutdownBtn?.addEventListener('click', () => this.shutdownSystem());
     this.initGlobalThresholdControls();
@@ -191,7 +191,7 @@ class App {
     await this.refreshUsbSatelliteStatus();
     setInterval(() => this.refreshUsbSatelliteStatus(), 5000);
     setInterval(() => {
-      if (!this.systemStatsPanel?.classList.contains('hidden')) this.refreshSystemStats();
+      if (this.modalView.isSystemModalOpen()) this.refreshSystemStats();
     }, 5000);
 
     // 6. Show initial dashboard view
@@ -247,6 +247,14 @@ class App {
     return days ? `${days} j ${hours} h` : `${hours} h ${minutes} min`;
   }
 
+  setMeter(bar, percent) {
+    if (!bar) return;
+    const value = Number.isFinite(percent) ? Math.min(Math.max(percent, 0), 100) : 0;
+    bar.style.width = `${value}%`;
+    bar.classList.toggle('is-warning', value >= 70 && value < 90);
+    bar.classList.toggle('is-danger', value >= 90);
+  }
+
   async refreshSystemStats() {
     try {
       const stats = await api.fetchSystemStats();
@@ -256,11 +264,16 @@ class App {
           ? '--'
           : `${stats.cpu_load_percent}%`;
       }
+      this.setMeter(this.systemCpuBar, stats.cpu_load_percent);
       if (this.systemMemory) {
         this.systemMemory.textContent = stats.memory_total_bytes === null
           ? '--'
           : `${this.formatBytes(stats.memory_used_bytes)} / ${this.formatBytes(stats.memory_total_bytes)}`;
       }
+      this.setMeter(
+        this.systemMemoryBar,
+        stats.memory_total_bytes ? (stats.memory_used_bytes / stats.memory_total_bytes) * 100 : null
+      );
       if (this.systemDisk) this.systemDisk.textContent = this.formatBytes(stats.disk_free_bytes);
       if (this.systemUptime) this.systemUptime.textContent = this.formatUptime(stats.uptime_seconds);
       this.systemStatsError?.classList.add('hidden');
@@ -274,7 +287,13 @@ class App {
   }
 
   async shutdownSystem() {
-    const confirmed = window.confirm('Éteindre le Raspberry Pi ? Le dashboard et les satellites seront arrêtés.');
+    const confirmed = await this.modalView.confirm({
+      eyebrow: 'Système',
+      title: 'Éteindre le Raspberry Pi ?',
+      message: 'Le dashboard et les satellites seront arrêtés.',
+      okLabel: 'Éteindre',
+      danger: true,
+    });
     if (!confirmed) return;
 
     if (this.systemShutdownBtn) this.systemShutdownBtn.disabled = true;
@@ -283,9 +302,15 @@ class App {
       if (this.systemShutdownBtn) this.systemShutdownBtn.innerHTML = '<i data-lucide="loader-circle"></i><span>Arrêt en cours</span>';
       if (window.lucide) window.lucide.createIcons({ root: this.systemShutdownBtn });
     } catch (err) {
-      window.alert(`Impossible d’éteindre le Raspberry Pi : ${err.message}`);
+      this.showSystemError(`Impossible d’éteindre le Raspberry Pi : ${err.message}`);
       if (this.systemShutdownBtn) this.systemShutdownBtn.disabled = false;
     }
+  }
+
+  showSystemError(message) {
+    if (!this.systemStatsError) return;
+    this.systemStatsError.textContent = message;
+    this.systemStatsError.classList.remove('hidden');
   }
 
   handleStateEvent(event, payload) {

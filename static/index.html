@@ -17,7 +17,7 @@
   <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
   
   <!-- Styles -->
-  <link rel="stylesheet" href="static/css/main.css?v=20261110-ui" />
+  <link rel="stylesheet" href="static/css/main.css?v=20261210-ui" />
 
   <!-- Chart & Icon Libraries, vendored so the dashboard works without Internet access -->
   <script src="static/vendor/chart.umd.min.js"></script>
@@ -98,7 +98,7 @@
         <i data-lucide="cpu"></i>
         <span>Firmware</span>
       </button>
-      <button id="system-stats-btn" class="btn btn-secondary btn-sm" type="button" title="Système : seuils et statistiques du Raspberry Pi">
+      <button id="system-stats-btn" class="btn btn-secondary btn-sm" type="button" title="Système : seuils et statistiques du Raspberry Pi" aria-haspopup="dialog">
         <i data-lucide="settings"></i>
         <span>Système</span>
       </button>
@@ -109,50 +109,7 @@
     </div>
   </header>
 
-  <section id="system-stats-panel" class="system-stats-panel hidden" aria-live="polite">
-    <div class="system-thresholds">
-      <div class="system-stats-heading">
-        <span class="system-stats-title"><i data-lucide="activity"></i> Seuils (tous les joueurs)</span>
-      </div>
-      <div class="system-threshold-grid">
-        <label class="system-threshold">
-          <span class="threshold-card-title">Commotion (g)</span>
-          <span class="system-threshold-controls">
-            <input id="global-impact-range" type="range" min="0.1" max="50" step="0.1" aria-label="Seuil de commotion (g)" />
-            <input id="global-impact-input" class="row-threshold-input" type="number" min="0.1" max="200" step="0.1" aria-label="Seuil de commotion (g)" />
-          </span>
-        </label>
-        <label class="system-threshold">
-          <span class="threshold-card-title">Rotation (°/s)</span>
-          <span class="system-threshold-controls">
-            <input id="global-rotation-range" type="range" min="1" max="2000" step="1" aria-label="Seuil de rotation (°/s)" />
-            <input id="global-rotation-input" class="row-threshold-input" type="number" min="1" max="2000" step="1" aria-label="Seuil de rotation (°/s)" />
-          </span>
-        </label>
-      </div>
-      <label class="system-toggle">
-        <input id="global-rotation-alert-toggle" type="checkbox" />
-        <span>Alerte rotation activée pour tous les joueurs</span>
-      </label>
-      <p id="global-thresholds-error" class="system-stats-error hidden"></p>
-    </div>
-    <div class="system-stats-heading">
-      <div>
-        <span class="system-stats-title"><i data-lucide="monitor-cog"></i> Raspberry Pi</span>
-        <span id="system-hostname" class="system-hostname">--</span>
-      </div>
-      <button id="system-shutdown-btn" class="btn btn-danger btn-sm" type="button" title="Éteindre le Raspberry Pi">
-        <i data-lucide="power"></i><span>Éteindre</span>
-      </button>
-    </div>
-    <div class="system-stats-grid">
-      <div><span>Processeur</span><strong id="system-cpu">--</strong></div>
-      <div><span>Mémoire</span><strong id="system-memory">--</strong></div>
-      <div><span>Stockage libre</span><strong id="system-disk">--</strong></div>
-      <div><span>Disponibilité</span><strong id="system-uptime">--</strong></div>
-    </div>
-    <p id="system-stats-error" class="system-stats-error hidden"></p>
-  </section>
+
 
   <!-- Main Content Body -->
   <main>
@@ -726,6 +683,91 @@
     </div>
   </div>
 
+  <!-- Modal: System (Raspberry Pi stats, global thresholds, shutdown) -->
+  <div id="system-modal" class="modal-overlay hidden">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="system-modal-title">
+      <div class="modal-header system-modal-header">
+        <div>
+          <span class="modal-eyebrow">Système</span>
+          <h2 id="system-modal-title">Raspberry Pi</h2>
+          <span id="system-hostname" class="system-hostname">--</span>
+        </div>
+        <button id="system-close-btn" class="system-close-btn" type="button" aria-label="Fermer">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="modal-body system-modal-body" aria-live="polite">
+        <section class="system-section">
+          <h3 class="system-section-title"><i data-lucide="gauge"></i> État du système</h3>
+          <div class="system-stats-grid">
+            <div class="system-stat">
+              <span class="system-stat-icon"><i data-lucide="cpu"></i></span>
+              <div class="system-stat-body">
+                <span class="system-stat-label">Processeur</span>
+                <strong id="system-cpu">--</strong>
+                <div class="system-meter"><div id="system-cpu-bar" class="system-meter-fill"></div></div>
+              </div>
+            </div>
+            <div class="system-stat">
+              <span class="system-stat-icon"><i data-lucide="memory-stick"></i></span>
+              <div class="system-stat-body">
+                <span class="system-stat-label">Mémoire</span>
+                <strong id="system-memory">--</strong>
+                <div class="system-meter"><div id="system-memory-bar" class="system-meter-fill"></div></div>
+              </div>
+            </div>
+            <div class="system-stat">
+              <span class="system-stat-icon"><i data-lucide="hard-drive"></i></span>
+              <div class="system-stat-body">
+                <span class="system-stat-label">Stockage libre</span>
+                <strong id="system-disk">--</strong>
+              </div>
+            </div>
+            <div class="system-stat">
+              <span class="system-stat-icon"><i data-lucide="clock"></i></span>
+              <div class="system-stat-body">
+                <span class="system-stat-label">Disponibilité</span>
+                <strong id="system-uptime">--</strong>
+              </div>
+            </div>
+          </div>
+          <p id="system-stats-error" class="error-banner hidden"></p>
+        </section>
+
+        <section class="system-section">
+          <h3 class="system-section-title"><i data-lucide="activity"></i> Seuils (tous les joueurs)</h3>
+          <div class="system-threshold-grid">
+            <label class="system-threshold">
+              <span class="threshold-card-title">Commotion (g)</span>
+              <span class="system-threshold-controls">
+                <input id="global-impact-range" type="range" min="0.1" max="50" step="0.1" aria-label="Seuil de commotion (g)" />
+                <input id="global-impact-input" class="row-threshold-input" type="number" min="0.1" max="200" step="0.1" aria-label="Seuil de commotion (g)" />
+              </span>
+            </label>
+            <label class="system-threshold">
+              <span class="threshold-card-title">Rotation (°/s)</span>
+              <span class="system-threshold-controls">
+                <input id="global-rotation-range" type="range" min="1" max="2000" step="1" aria-label="Seuil de rotation (°/s)" />
+                <input id="global-rotation-input" class="row-threshold-input" type="number" min="1" max="2000" step="1" aria-label="Seuil de rotation (°/s)" />
+              </span>
+            </label>
+          </div>
+          <label class="system-toggle">
+            <input id="global-rotation-alert-toggle" type="checkbox" />
+            <span>Alerte rotation activée pour tous les joueurs</span>
+          </label>
+          <p id="global-thresholds-error" class="error-banner hidden"></p>
+        </section>
+      </div>
+      <div class="modal-footer system-modal-footer">
+        <button id="system-shutdown-btn" class="btn btn-danger" type="button" title="Éteindre le Raspberry Pi">
+          <i data-lucide="power"></i><span>Éteindre</span>
+        </button>
+        <button id="system-done-btn" class="btn btn-secondary" type="button">Fermer</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: System Software Update -->
   <div id="update-modal" class="modal-overlay hidden">
     <div class="modal-card">
@@ -764,7 +806,6 @@
   </div>
 
   <!-- Main JavaScript App (ES Modules) -->
-  <script type="module" src="static/js/app.js?v=20261110-ui"></script>
+  <script type="module" src="static/js/app.js?v=20261210-ui"></script>
 </body>
 </html>
-

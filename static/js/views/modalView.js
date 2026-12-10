@@ -1,9 +1,9 @@
 /**
  * Modals & Dialogs Management
  */
-import { CONFIG } from '../config.js?v=20261110-ui';
-import { api } from '../api.js?v=20261110-ui';
-import { state } from '../state.js?v=20261110-ui';
+import { CONFIG } from '../config.js?v=20261210-ui';
+import { api } from '../api.js?v=20261210-ui';
+import { state } from '../state.js?v=20261210-ui';
 import { escapeHtml, formatDuration } from '../utils.js';
 
 export class ModalView {
@@ -79,6 +79,9 @@ export class ModalView {
     this.confirmResolver = null;
 
     this.firmwareBusyHint = document.getElementById('firmware-busy-hint');
+    this.systemModal = document.getElementById('system-modal');
+    this.systemCloseBtn = document.getElementById('system-close-btn');
+    this.systemDoneBtn = document.getElementById('system-done-btn');
     this.firmwareItems = [];
     this.firmwareStallTimer = null;
 
@@ -113,6 +116,11 @@ export class ModalView {
     this.firmwareModal?.addEventListener('click', (event) => {
       if (event.target === this.firmwareModal) this.hideFirmwareModal();
     });
+    this.systemModal?.addEventListener('click', (event) => {
+      if (event.target === this.systemModal) this.hideSystemModal();
+    });
+    this.systemCloseBtn?.addEventListener('click', () => this.hideSystemModal());
+    this.systemDoneBtn?.addEventListener('click', () => this.hideSystemModal());
     document.addEventListener('keydown', (event) => this.handleGlobalEscape(event));
 
     // Event delegation: one listener serves every firmware row, even after re-rendering.
@@ -279,7 +287,22 @@ export class ModalView {
       this.hideSessionModal();
     } else if (this.firmwareModal && !this.firmwareModal.classList.contains('hidden')) {
       this.hideFirmwareModal();
+    } else if (this.isSystemModalOpen()) {
+      this.hideSystemModal();
     }
+  }
+
+  isSystemModalOpen() {
+    return Boolean(this.systemModal) && !this.systemModal.classList.contains('hidden');
+  }
+
+  showSystemModal() {
+    this.toggleModal(this.systemModal, true);
+    if (window.lucide) window.lucide.createIcons({ root: this.systemModal });
+  }
+
+  hideSystemModal() {
+    this.toggleModal(this.systemModal, false);
   }
 
   findDuplicateNumber(number, deviceId) {

@@ -1,9 +1,9 @@
 /**
  * Player Detail View (Second Page)
  */
-import { CONFIG } from '../config.js?v=20261110-ui';
-import { api } from '../api.js?v=20261110-ui';
-import { state } from '../state.js?v=20261110-ui';
+import { CONFIG } from '../config.js?v=20261210-ui';
+import { api } from '../api.js?v=20261210-ui';
+import { state } from '../state.js?v=20261210-ui';
 import {
   fmt,
   calcAccelMagnitude,
@@ -19,7 +19,7 @@ import {
   escapeHtml,
   progressBar,
   sessionLoader,
-} from '../utils.js?v=20261110-ui';
+} from '../utils.js?v=20261210-ui';
 
 export class PlayerView {
   constructor(chartManager, onBack, onEditLabel, onSelectSession) {

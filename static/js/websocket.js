@@ -1,8 +1,8 @@
 /**
  * WebSocket Live Data Client
  */
-import { CONFIG } from './config.js?v=20261110-ui';
-import { state } from './state.js?v=20261110-ui';
+import { CONFIG } from './config.js?v=20261210-ui';
+import { state } from './state.js?v=20261210-ui';
 
 class WebSocketClient {
   constructor() {
