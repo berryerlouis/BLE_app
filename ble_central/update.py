@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 log = logging.getLogger("update")
@@ -12,6 +13,8 @@ log = logging.getLogger("update")
 REPO_DIR = Path(__file__).resolve().parent.parent
 VERSION_FILE = REPO_DIR / "VERSION"
 GIT_BRANCH = "main"
+# Without Internet, git fetch can hang for minutes on DNS/TCP timeouts.
+FETCH_TIMEOUT_S = 15
 AUTHOR = "Louis Berryer (Lizia)"
 
 
@@ -22,11 +25,17 @@ def read_local_version() -> str:
         return "0.0.0"
 
 
-async def _run(*args: str) -> tuple[int, str, str]:
+async def _run(*args: str, timeout: float | None = None) -> tuple[int, str, str]:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     proc = await asyncio.create_subprocess_exec(
-        *args, cwd=REPO_DIR, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        *args, cwd=REPO_DIR, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    stdout, stderr = await proc.communicate()
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return -1, "", f"timed out after {timeout:g}s"
     return proc.returncode, stdout.decode().strip(), stderr.decode().strip()
 
 
@@ -37,7 +46,7 @@ async def get_local_commit() -> str | None:
 
 async def check_update() -> dict:
     """Fetch the remote branch and report whether a newer commit/version is available."""
-    fetch_code, _, fetch_err = await _run("git", "fetch", "origin", GIT_BRANCH)
+    fetch_code, _, fetch_err = await _run("git", "fetch", "origin", GIT_BRANCH, timeout=FETCH_TIMEOUT_S)
     if fetch_code != 0:
         log.warning("git fetch failed: %s", fetch_err)
         return {
@@ -65,7 +74,7 @@ async def check_update() -> dict:
 
 async def apply_update() -> dict:
     """Reset the working tree to origin/main, reinstall deps, then exit so systemd restarts us."""
-    fetch_code, _, fetch_err = await _run("git", "fetch", "origin", GIT_BRANCH)
+    fetch_code, _, fetch_err = await _run("git", "fetch", "origin", GIT_BRANCH, timeout=FETCH_TIMEOUT_S * 4)
     if fetch_code != 0:
         raise RuntimeError(f"git fetch failed: {fetch_err}")
 

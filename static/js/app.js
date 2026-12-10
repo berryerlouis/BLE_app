@@ -159,7 +159,12 @@ class App {
     const gyroCanvas = document.getElementById('gyroChart');
     const tempCanvas = document.getElementById('tempChart');
     if (accelCanvas && gyroCanvas && tempCanvas) {
-      this.chartManager.initCharts(accelCanvas, gyroCanvas, tempCanvas);
+      // A chart failure (e.g. library missing) must not prevent the WebSocket connection below.
+      try {
+        this.chartManager.initCharts(accelCanvas, gyroCanvas, tempCanvas);
+      } catch (err) {
+        console.error('Failed to initialize charts:', err);
+      }
     }
 
     // 2. Subscribe to state changes
