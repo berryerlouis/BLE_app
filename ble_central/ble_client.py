@@ -39,8 +39,8 @@ class DeviceManager:
         self._last_rssi_emit: dict[str, tuple[int, float]] = {}
         # Last BLE lifecycle state emitted per device: advertising/connecting/connected/subscribed/disconnected.
         self._link_state: dict[str, str] = {}
-        # WinRT (Windows) can't reliably resolve GATT services for two devices at once,
-        # so only one connect+discovery runs at a time even with multiple satellites.
+        # WinRT (Windows) can't reliably resolve GATT services for two devices at once, and a BlueZ
+        # adapter handles one pending LE connection at a time: connect+discovery is serialized per adapter.
         self._connect_lock = asyncio.Lock()
         self._dropped_messages = 0
         self._last_drop_log_time = 0.0
@@ -347,10 +347,7 @@ class DeviceManager:
             disconnected.set()
 
         client = BleakClient(device, disconnected_callback=on_disconnect, **client_options)
-        if sys.platform == "win32":
-            async with self._connect_lock:
-                await client.connect(timeout=self._cfg.get("connect_timeout_s", 10))
-        else:
+        async with self._connect_lock:
             await client.connect(timeout=self._cfg.get("connect_timeout_s", 10))
         try:
             self._seen_events.setdefault(address, asyncio.Event()).clear()
@@ -438,12 +435,18 @@ class DeviceManager:
                 item.update(device_id=address, device_name=name)
                 self._enqueue(item)
 
+            sync_backfilling = False
+            last_sync_status_at = time.monotonic()
+
             def sync_status_handler(_sender, data: bytearray) -> None:
+                nonlocal sync_backfilling, last_sync_status_at
                 try:
                     status = SyncStatus.from_bytes(bytes(data))
                 except Exception as exc:
                     log.warning("Invalid sync status from %s (%s): %s", name, address, exc)
                     return
+                sync_backfilling = status.backfilling
+                last_sync_status_at = time.monotonic()
                 self._enqueue(
                     {
                         "type": "sync_status",
@@ -494,6 +497,7 @@ class DeviceManager:
                 await setup_optional(self._cfg["rssi_char_uuid"], rssi_handler, "Live RSSI")
             await self._read_firmware_version(client, address, name)
 
+            sync_status_poll_s = self._cfg.get("sync_status_poll_s", 3)
             firmware_refresh_interval = self._cfg.get("firmware_version_refresh_s", 10)
             next_firmware_refresh = time.monotonic() + firmware_refresh_interval
             while client.is_connected and not self._stop.is_set():
@@ -503,6 +507,18 @@ class DeviceManager:
                     break
                 except asyncio.TimeoutError:
                     pass
+                # The satellite sends its final "sync done" status only once; if that notification is
+                # lost the UI would stay on "Synchronisation 99%" forever, so poll the characteristic.
+                if sync_backfilling and time.monotonic() - last_sync_status_at >= sync_status_poll_s:
+                    last_sync_status_at = time.monotonic()
+                    try:
+                        payload = await asyncio.wait_for(
+                            client.read_gatt_char(self._cfg["sync_status_char_uuid"]),
+                            timeout=self._cfg.get("gatt_setup_timeout_s", 3),
+                        )
+                        sync_status_handler(None, bytearray(payload))
+                    except (asyncio.TimeoutError, BleakError) as exc:
+                        log.debug("Sync status read failed for %s (%s): %s", name, address, exc)
                 if time.monotonic() >= next_firmware_refresh:
                     await self._read_firmware_version(client, address, name)
                     next_firmware_refresh = time.monotonic() + firmware_refresh_interval

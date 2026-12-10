@@ -130,7 +130,6 @@ export class PlayerView {
 
     this.resetZoomBtn?.addEventListener('click', () => {
       this.chartManager.resetZoom();
-      this.followLiveBtn?.classList.add('hidden');
     });
 
     this.gyroToggle?.addEventListener('change', (e) => {
@@ -294,29 +293,33 @@ export class PlayerView {
 
   async showEntireSession() {
     const deviceId = state.currentDeviceId;
-    const sessionId = state.selectedSessionId ?? state.activeSession?.id;
+    const sessionId = state.selectedSessionId ?? state.activeSession?.id ?? null;
+    const liveLog = state.currentDeviceLog;
+
+    this.chartManager.showEntireSession();
+    if (!deviceId || sessionId === null || this.chartLoad === liveLog) return;
 
     // The live chart intentionally keeps a bounded rolling window. Load the
     // persisted match log before showing everything so earlier points remain available.
-    if (deviceId && sessionId !== null) {
-      try {
-        const history = await api.fetchDeviceLog(deviceId, sessionId);
-        const isStillViewingSession = state.selectedSessionId === sessionId
-          || (state.selectedSessionId === null && state.activeSession?.id === sessionId);
-        if (deviceId !== state.currentDeviceId || !isStillViewingSession) return;
-        state.currentDeviceLog = Array.isArray(history)
-          ? history.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
-          : [];
-        this.rebuildAll();
-      } catch (err) {
-        console.error('Failed to reload the complete match log:', err);
-      }
+    try {
+      await this.loadChartHistory(deviceId, sessionId, liveLog);
+    } catch (err) {
+      console.error('Failed to reload the complete match log:', err);
     }
+  }
 
-    this.chartManager.showEntireSession();
-    if (!state.isViewingHistorical()) {
-      this.followLiveBtn?.classList.remove('hidden');
-    }
+  async loadChartHistory(deviceId, sessionId, liveLog, onLoaded) {
+    const history = await api.fetchDeviceLog(deviceId, sessionId);
+    if (state.currentDeviceId !== deviceId || state.currentDeviceLog !== liveLog) return;
+    if ((state.selectedSessionId ?? state.activeSession?.id ?? null) !== sessionId) return;
+    if (!Array.isArray(history)) throw new Error('Invalid player chart history');
+
+    const lastTimestamp = history.reduce((latest, msg) => Math.max(latest, msg.timestamp ?? 0), 0);
+    state.currentDeviceLog = history
+      .concat(liveLog.filter((msg) => (msg.timestamp ?? 0) > lastTimestamp))
+      .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+    onLoaded?.();
+    this.rebuildAll();
   }
 
   renderSessionOptions() {
@@ -353,7 +356,7 @@ export class PlayerView {
     if (sessionId !== null) {
       state.setSelectedSessionId(sessionId);
     }
-    const currentSessionId = state.selectedSessionId;
+    const currentSessionId = state.selectedSessionId ?? state.activeSession?.id ?? null;
     const isHistorical = state.isViewingHistorical();
     const currentSession = state.getSelectedSession();
     const playerName = getDeviceDisplayName(state.devices.get(deviceId));
@@ -362,6 +365,8 @@ export class PlayerView {
       : `Chargement des données de ${playerName}...`;
 
     state.setCurrentDevice(deviceId, []);
+    const liveLog = state.currentDeviceLog;
+    this.chartLoad = liveLog;
     this.chartManager.clear();
     
     this.renderSessionOptions();
@@ -383,12 +388,6 @@ export class PlayerView {
 
     this.container?.classList.remove('hidden');
 
-    // Without an active match, the device state comes directly from the WebSocket.
-    if (!currentSessionId) {
-      this.rebuildAll();
-      return;
-    }
-
     progressBar.start();
     sessionLoader.show(loadLabel);
     sessionLoader.update(15);
@@ -396,21 +395,19 @@ export class PlayerView {
     sessionLoader.update(35, `${loadLabel} Récupération du journal...`);
 
     try {
-      const history = await api.fetchDeviceLog(deviceId, currentSessionId);
-      progressBar.set(70);
-      sessionLoader.update(70, `${loadLabel} Construction des graphiques...`);
-      // Stored in arrival order: a backfilled sample replayed after a reconnect can be
-      // interleaved with newer live samples, so re-sort chronologically before use.
-      const sorted = Array.isArray(history) ? history : [];
-      sorted.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
-      state.currentDeviceLog = sorted;
-      this.rebuildAll();
-      progressBar.complete();
-      sessionLoader.hide();
+      await this.loadChartHistory(deviceId, currentSessionId, liveLog, () => {
+        progressBar.set(70);
+        sessionLoader.update(70, `${loadLabel} Construction des graphiques...`);
+      });
     } catch (err) {
-      console.error('Failed to load player history for session:', err);
-      progressBar.complete();
-      sessionLoader.hide();
+      console.error('Failed to load player chart history:', err);
+      if (state.currentDeviceId === deviceId && state.currentDeviceLog === liveLog) this.rebuildAll();
+    } finally {
+      if (this.chartLoad === liveLog) {
+        this.chartLoad = null;
+        progressBar.complete();
+        sessionLoader.hide();
+      }
     }
   }
 

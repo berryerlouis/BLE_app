@@ -5,10 +5,10 @@ import { CONFIG } from './config.js?v=20261210-ui';
 import { api } from './api.js?v=20261210-ui';
 import { state } from './state.js?v=20261210-ui';
 import { wsClient } from './websocket.js?v=20261210-ui';
-import { ChartManager } from './charts.js?v=20261210-ui';
+import { ChartManager } from './charts.js?v=20261210-telemetry';
 import { ModalView } from './views/modalView.js?v=20261210-ui';
 import { DashboardView } from './views/dashboardView.js?v=20261210-ui';
-import { PlayerView } from './views/playerView.js?v=20261210-ui';
+import { PlayerView } from './views/playerView.js?v=20261210-full-live';
 import { progressBar, sessionLoader } from './utils.js?v=20261210-ui';
 
 class App {

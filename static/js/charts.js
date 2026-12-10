@@ -5,6 +5,53 @@
 import { CONFIG } from './config.js?v=20261210-ui';
 import { calcAccelMagnitude, calcGyroMagnitude } from './utils.js?v=20261210-ui';
 
+const GRID_COLOR = 'rgba(148, 163, 184, 0.13)';
+const TICK_FONT = { family: 'ui-monospace, monospace', size: 10 };
+const formatValue = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+const TELEMETRY_OVERLAY = {
+  id: 'telemetryOverlay',
+  afterDatasetsDraw({ ctx, chartArea, tooltip, data }) {
+    if (!chartArea) return;
+    const { left, right, top, bottom } = chartArea;
+    const active = tooltip?.getActiveElements()[0];
+    ctx.save();
+    if (active && active.element.x >= left && active.element.x <= right) {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.44)';
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.moveTo(active.element.x, top);
+      ctx.lineTo(active.element.x, bottom);
+      ctx.stroke();
+    } else if (data.labels.length === 0) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('Aucune mesure à afficher', (left + right) / 2, (top + bottom) / 2);
+    }
+    ctx.restore();
+  },
+};
+
+function signalFill(color) {
+  let gradient;
+  let height;
+  let top;
+  let pixelRatio;
+  return ({ chart }) => {
+    const area = chart.chartArea;
+    if (!area || area.height <= 0) return `${color}33`;
+    if (area.height !== height || area.top !== top || chart.currentDevicePixelRatio !== pixelRatio) {
+      ({ height, top } = area);
+      pixelRatio = chart.currentDevicePixelRatio;
+      gradient = chart.ctx.createLinearGradient(0, top, 0, area.bottom);
+      gradient.addColorStop(0, `${color}48`);
+      gradient.addColorStop(1, `${color}04`);
+    }
+    return gradient;
+  };
+}
+
 // Marks local maxima at or above the threshold dataset so impacts stay visible at any zoom level.
 function peakRadius(thresholdDatasetIndex) {
   return (ctx) => {
@@ -23,6 +70,7 @@ export class ChartManager {
   constructor() {
     this.charts = null;
     this.userNavigated = false;
+    this.followingLive = false;
     this.isSessionMode = false; // true = viewing entire match session, false = live streaming
     this.dirty = false;
     this.rafId = null;
@@ -73,6 +121,7 @@ export class ChartManager {
   createChart(ctx, datasetsConfig, yAxisLabel = '', secondaryYAxisLabel = '', yAxisOptions = {}) {
     return new Chart(ctx, {
       type: 'line',
+      plugins: [TELEMETRY_OVERLAY],
       data: {
         labels: [],
         datasets: datasetsConfig.map((cfg) => ({
@@ -80,24 +129,27 @@ export class ChartManager {
           data: [],
           hidden: Boolean(cfg.hidden),
           borderColor: cfg.color,
-          backgroundColor: cfg.bgColor || 'transparent',
+          backgroundColor: cfg.fill ? signalFill(cfg.color) : cfg.color,
+          fill: cfg.fill ? 'origin' : false,
           borderWidth: cfg.borderWidth || 2,
           borderDash: cfg.borderDash || [],
           pointRadius: cfg.peakThresholdIndex === undefined ? 0 : peakRadius(cfg.peakThresholdIndex),
           pointStyle: 'circle',
           pointBackgroundColor: cfg.color,
-          pointBorderColor: '#ef4444',
-          pointBorderWidth: 2,
+          pointBorderColor: '#0b1322',
+          pointBorderWidth: 1.5,
           pointHoverRadius: 4,
-          tension: 0.1,
+          tension: 0,
           spanGaps: true,
           yAxisID: cfg.yAxisID || 'y',
+          unit: cfg.unit,
         })),
       },
       options: {
         animation: false,
         responsive: true,
         maintainAspectRatio: false,
+        layout: { padding: { top: 4, right: 8, bottom: 4, left: 4 } },
         interaction: {
           mode: 'index',
           intersect: false,
@@ -109,10 +161,11 @@ export class ChartManager {
               color: CONFIG.COLORS.textMuted,
               maxRotation: 0,
               autoSkip: true,
-              maxTicksLimit: 12,
-              font: { family: '-apple-system, system-ui, sans-serif', size: 11 },
+              maxTicksLimit: this.isMobileViewport ? 4 : 9,
+              font: TICK_FONT,
             },
-            grid: { color: 'rgba(255, 255, 255, 0.06)' },
+            grid: { color: GRID_COLOR, tickLength: 4 },
+            border: { display: false },
           },
           y: {
             display: true,
@@ -120,9 +173,10 @@ export class ChartManager {
             title: yAxisLabel ? { display: true, text: yAxisLabel, color: CONFIG.COLORS.textMuted } : { display: false },
             ticks: {
               color: CONFIG.COLORS.textMuted,
-              font: { family: '-apple-system, system-ui, sans-serif', size: 11 },
+              font: TICK_FONT,
             },
-            grid: { color: 'rgba(255, 255, 255, 0.06)' },
+            grid: { color: GRID_COLOR, tickLength: 4 },
+            border: { display: false, dash: [3, 4] },
           },
           ...(secondaryYAxisLabel ? {
             yRotation: {
@@ -133,9 +187,10 @@ export class ChartManager {
               title: { display: true, text: secondaryYAxisLabel, color: CONFIG.COLORS.textMuted },
               ticks: {
                 color: CONFIG.COLORS.textMuted,
-                font: { family: '-apple-system, system-ui, sans-serif', size: 11 },
+                font: TICK_FONT,
               },
               grid: { drawOnChartArea: false },
+              border: { display: false },
             },
           } : {}),
         },
@@ -145,21 +200,34 @@ export class ChartManager {
             position: 'top',
             labels: {
               color: CONFIG.COLORS.textMain,
-              boxWidth: 12,
-              usePointStyle: true,
-              pointStyle: 'circle',
+              boxWidth: 16,
+              boxHeight: 3,
+              padding: 14,
               filter: (item, data) => !data.datasets[item.datasetIndex]?.omitFromLegend,
-              font: { family: '-apple-system, system-ui, sans-serif', size: 12 },
+              generateLabels: (chart) => Chart.defaults.plugins.legend.labels.generateLabels(chart)
+                .map((item) => ({ ...item, fillStyle: item.strokeStyle, lineWidth: 0 })),
+              font: { family: 'system-ui, sans-serif', size: 11 },
             },
           },
           tooltip: {
-            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+            backgroundColor: '#101b2c',
             titleColor: '#f8fafc',
             bodyColor: '#cbd5e1',
-            borderColor: 'rgba(255, 255, 255, 0.1)',
+            borderColor: '#39536c',
             borderWidth: 1,
-            padding: 8,
-            cornerRadius: 8,
+            padding: 12,
+            bodySpacing: 5,
+            titleMarginBottom: 8,
+            cornerRadius: 10,
+            boxWidth: 7,
+            boxHeight: 7,
+            callbacks: {
+              label: ({ dataset, parsed }) => `${dataset.label} : ${formatValue.format(parsed.y)} ${dataset.unit}`,
+              labelColor: ({ dataset }) => ({
+                backgroundColor: dataset.borderColor,
+                borderColor: dataset.borderColor,
+              }),
+            },
           },
           zoom: {
             pan: {
@@ -189,25 +257,25 @@ export class ChartManager {
     if (this.charts) return this.charts;
 
     const accelDatasets = [
-      { label: '|a| (pic 50 ms)', color: '#ffffff', borderWidth: 2.2, peakThresholdIndex: 4 },
+      { label: '|a| (pic 50 ms)', color: '#5eead4', borderWidth: 2.2, peakThresholdIndex: 4, fill: true },
       { label: 'aX', color: CONFIG.COLORS.chartAx, hidden: true, borderWidth: 1.5 },
       { label: 'aY', color: CONFIG.COLORS.chartAy, hidden: true, borderWidth: 1.5 },
       { label: 'aZ', color: CONFIG.COLORS.chartAz, hidden: true, borderWidth: 1.5 },
-      { label: 'Seuil commotion', color: CONFIG.COLORS.chartThreshold, borderWidth: 1.8, borderDash: [6, 4] },
-      { label: '|ω|', color: '#f59e0b', borderWidth: 2.2, yAxisID: 'yRotation', peakThresholdIndex: 6 },
-      { label: 'Seuil rotation', color: '#f59e0b', borderWidth: 1.8, borderDash: [6, 4], yAxisID: 'yRotation' },
-    ];
+      { label: 'Seuil commotion', color: '#fb7185', borderWidth: 1.6, borderDash: [6, 4] },
+      { label: '|ω|', color: '#c4b5fd', borderWidth: 1.8, yAxisID: 'yRotation', peakThresholdIndex: 6 },
+      { label: 'Seuil rotation', color: '#fbbf77', borderWidth: 1.6, borderDash: [6, 4], yAxisID: 'yRotation' },
+    ].map((cfg) => ({ ...cfg, unit: cfg.yAxisID === 'yRotation' ? '°/s' : 'g' }));
 
     const gyroDatasets = [
-      { label: '|ω|', color: '#ffffff', borderWidth: 2.2, peakThresholdIndex: 4 },
+      { label: '|ω|', color: '#c4b5fd', borderWidth: 2.2, peakThresholdIndex: 4, fill: true },
       { label: 'gX', color: CONFIG.COLORS.chartGyroX, borderWidth: 1.8 },
       { label: 'gY', color: CONFIG.COLORS.chartGyroY, borderWidth: 1.8 },
       { label: 'gZ', color: CONFIG.COLORS.chartGyroZ, borderWidth: 1.8 },
-      { label: 'Seuil rotation', color: CONFIG.COLORS.chartThreshold, borderWidth: 1.8, borderDash: [6, 4] },
-    ];
+      { label: 'Seuil rotation', color: '#fbbf77', borderWidth: 1.6, borderDash: [6, 4] },
+    ].map((cfg) => ({ ...cfg, unit: '°/s' }));
 
     const tempDatasets = [
-      { label: 'Température (°C)', color: CONFIG.COLORS.chartTemp, borderWidth: 1.8, bgColor: 'rgba(245, 158, 11, 0.08)' },
+      { label: 'Température', color: '#fbbf77', borderWidth: 2, fill: true, unit: '°C' },
     ];
 
     this.charts = {
@@ -233,7 +301,7 @@ export class ChartManager {
 
     this.isSessionMode = isHistorical;
     this.userNavigated = false;
-    this.onUserNavigatedCallback?.(false);
+    this.onUserNavigatedCallback?.(!isHistorical && !this.followingLive);
 
     const labels = [];
     const accelData = { mag: [], ax: [], ay: [], az: [], threshold: [], rotation: [], rotationThreshold: [] };
@@ -325,12 +393,8 @@ export class ChartManager {
 
     this.applyRotationVisibility();
 
-    // Show entire match timeline without cropping
     for (const chart of Object.values(this.charts)) {
-      if (chart.resetZoom) chart.resetZoom();
-      delete chart.options.scales.x.min;
-      delete chart.options.scales.x.max;
-      chart.update('none');
+      this.resetChartRange(chart);
     }
   }
 
@@ -371,7 +435,7 @@ export class ChartManager {
       chart.data.datasets.forEach((d) => d.data.shift());
     }
 
-    if (!this.userNavigated && !this.isSessionMode) {
+    if (!this.userNavigated && !this.isSessionMode && this.followingLive) {
       this.applyLiveWindow(chart);
     }
   }
@@ -430,47 +494,41 @@ export class ChartManager {
 
   showEntireSession() {
     if (!this.charts) return;
-    this.userNavigated = true;
-    for (const chart of Object.values(this.charts)) {
-      if (chart.resetZoom) chart.resetZoom();
-      delete chart.options.scales.x.min;
-      delete chart.options.scales.x.max;
-      chart.update('none');
-    }
-    this.onUserNavigatedCallback?.(true);
+    this.followingLive = false;
+    this.resetZoom();
   }
 
   followLive() {
     if (!this.charts) return;
-    this.userNavigated = false;
-    this.isSessionMode = false;
-    for (const chart of Object.values(this.charts)) {
-      if (chart.resetZoom) chart.resetZoom();
+    this.followingLive = true;
+    this.resetZoom();
+  }
+
+  resetChartRange(chart) {
+    if (chart.resetZoom) chart.resetZoom();
+    if (!this.isSessionMode && this.followingLive) {
       this.applyLiveWindow(chart);
-      chart.update('none');
+    } else {
+      delete chart.options.scales.x.min;
+      delete chart.options.scales.x.max;
     }
-    this.onUserNavigatedCallback?.(false);
+    chart.update('none');
   }
 
   resetZoom() {
     if (!this.charts) return;
     for (const chart of Object.values(this.charts)) {
-      if (chart.resetZoom) chart.resetZoom();
-      if (!this.isSessionMode && !this.userNavigated) {
-        this.applyLiveWindow(chart);
-      } else {
-        delete chart.options.scales.x.min;
-        delete chart.options.scales.x.max;
-      }
-      chart.update('none');
+      this.resetChartRange(chart);
     }
     this.userNavigated = false;
-    this.onUserNavigatedCallback?.(false);
+    this.onUserNavigatedCallback?.(!this.isSessionMode && !this.followingLive);
   }
 
   clear() {
     if (!this.charts) return;
     this.userNavigated = false;
+    this.followingLive = false;
+    this.isSessionMode = false;
     this.dirty = false;
     for (const chart of Object.values(this.charts)) {
       if (chart.resetZoom) chart.resetZoom();

@@ -17,7 +17,10 @@
   <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
   
   <!-- Styles -->
-  <link rel="stylesheet" href="static/css/main.css?v=20261210-ui" />
+  <link rel="stylesheet" href="static/css/main.css?v=20261210-telemetry" />
+  <link rel="stylesheet" href="static/css/splash.css?v=1" />
+  <link rel="icon" href="static/img/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="static/img/dragons-logo.png" />
 
   <!-- Chart & Icon Libraries, vendored so the dashboard works without Internet access -->
   <script src="static/vendor/chart.umd.min.js"></script>
@@ -26,6 +29,27 @@
   <script src="static/vendor/lucide.min.js"></script>
 </head>
 <body>
+
+  <!-- Dragons de Rouen intro animation (every page load) -->
+  <div id="dragons-splash" class="dragons-splash" aria-hidden="true">
+    <canvas class="dragons-splash__embers"></canvas>
+    <div class="dragons-splash__rays"></div>
+    <div class="dragons-splash__glow"></div>
+    <div class="dragons-splash__ring"></div>
+    <div class="dragons-splash__ring dragons-splash__ring--2"></div>
+    <div class="dragons-splash__stage">
+      <div class="dragons-splash__outline"></div>
+      <img class="dragons-splash__logo" src="static/img/dragons-logo.png" alt="" />
+      <div class="dragons-splash__shine"></div>
+    </div>
+    <div class="dragons-splash__title">
+      <span style="--i:0">D</span><span style="--i:1">R</span><span style="--i:2">A</span><span style="--i:3">G</span><span style="--i:4">O</span><span style="--i:5">N</span><span style="--i:6">S</span><span class="space" style="--i:7"></span><span style="--i:8">D</span><span style="--i:9">E</span><span class="space" style="--i:10"></span><span style="--i:11">R</span><span style="--i:12">O</span><span style="--i:13">U</span><span style="--i:14">E</span><span style="--i:15">N</span>
+    </div>
+    <div class="dragons-splash__subtitle">IMU Central</div>
+    <div class="dragons-splash__flash"></div>
+    <div class="dragons-splash__bar"></div>
+  </div>
+  <script src="static/js/splash.js?v=1"></script>
 
   <!-- Global Fast Loading Progress Bar -->
   <div id="global-progress-bar" class="global-progress-bar hidden">
@@ -47,8 +71,8 @@
   <!-- Top Header Navigation -->
   <header class="app-header">
     <div class="header-brand">
-      <div class="brand-icon-wrapper">
-        <i data-lucide="activity"></i>
+      <div class="brand-icon-wrapper brand-icon-wrapper--logo">
+        <img src="static/img/dragons-logo.png" alt="Dragons de Rouen" />
       </div>
       <div>
         <h1 class="brand-title">IMU BLE Central</h1>
@@ -438,40 +462,53 @@
 
       <!-- Telemetry Charts Grid -->
       <div class="charts-layout-grid">
-        <div class="chart-card-box span-full">
+        <div class="chart-card-box chart-card-hero span-full">
           <div class="chart-card-header">
-            <div class="chart-card-title">
-              <i data-lucide="activity"></i>
-              <span>Accélération, rotation et seuils d'alerte</span>
+            <div class="chart-card-heading">
+              <span class="chart-card-icon"><i data-lucide="activity" aria-hidden="true"></i></span>
+              <div>
+                <p class="chart-card-kicker">Télémétrie inertielle</p>
+                <h2 class="chart-card-title" id="accel-chart-title">Signature du mouvement</h2>
+                <p class="chart-card-description">Pics d'accélération, rotation et seuils d'alerte</p>
+              </div>
             </div>
-            <span class="text-dim font-mono" style="font-size: 0.78rem;">Pincer / Molette pour zoomer &middot; Glisser pour naviguer</span>
           </div>
           <div class="chart-canvas-container">
-            <canvas id="accelChart"></canvas>
+            <canvas id="accelChart" role="img" aria-labelledby="accel-chart-title"></canvas>
+          </div>
+          <div class="chart-card-footer">
+            <span><i data-lucide="mouse-pointer-2" aria-hidden="true"></i> Survolez ou touchez pour lire les valeurs</span>
+            <span><i data-lucide="move-horizontal" aria-hidden="true"></i> Pincez ou utilisez la molette pour zoomer · Glissez pour naviguer</span>
           </div>
         </div>
 
-        <div class="chart-card-box hidden" id="gyro-chart-card">
+        <div class="chart-card-box chart-card-gyro hidden" id="gyro-chart-card">
           <div class="chart-card-header">
-            <div class="chart-card-title">
-              <i data-lucide="compass"></i>
-              <span>Vitesse angulaire |ω|, gyroscope et seuil de rotation (°/s)</span>
+            <div class="chart-card-heading">
+              <span class="chart-card-icon"><i data-lucide="compass" aria-hidden="true"></i></span>
+              <div>
+                <p class="chart-card-kicker">Gyroscope</p>
+                <h2 class="chart-card-title" id="gyro-chart-title">Vitesse angulaire</h2>
+              </div>
             </div>
           </div>
           <div class="chart-canvas-container">
-            <canvas id="gyroChart"></canvas>
+            <canvas id="gyroChart" role="img" aria-labelledby="gyro-chart-title"></canvas>
           </div>
         </div>
 
-        <div class="chart-card-box hidden" id="temp-chart-card">
+        <div class="chart-card-box chart-card-temp hidden" id="temp-chart-card">
           <div class="chart-card-header">
-            <div class="chart-card-title">
-              <i data-lucide="thermometer"></i>
-              <span>Évolution de la Température (°C)</span>
+            <div class="chart-card-heading">
+              <span class="chart-card-icon"><i data-lucide="thermometer" aria-hidden="true"></i></span>
+              <div>
+                <p class="chart-card-kicker">Capteur thermique</p>
+                <h2 class="chart-card-title" id="temp-chart-title">Température</h2>
+              </div>
             </div>
           </div>
           <div class="chart-canvas-container">
-            <canvas id="tempChart"></canvas>
+            <canvas id="tempChart" role="img" aria-labelledby="temp-chart-title"></canvas>
           </div>
         </div>
       </div>
@@ -806,6 +843,6 @@
   </div>
 
   <!-- Main JavaScript App (ES Modules) -->
-  <script type="module" src="static/js/app.js?v=20261210-ui"></script>
+  <script type="module" src="static/js/app.js?v=20261210-telemetry"></script>
 </body>
 </html>

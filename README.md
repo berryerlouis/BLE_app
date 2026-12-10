@@ -21,7 +21,7 @@ Au démarrage, le Raspberry Pi :
 - détection et suivi de plusieurs satellites BLE simultanément
 - reconnect automatique par périphérique
 - tableau de bord centralisé avec liste des appareils et détail par périphérique
-- graphiques temps réel via Chart.js
+- graphiques temps réel via Chart.js : « Tout le Live » par défaut, seuils en pointillés, valeurs à lire au survol ou au toucher et bouton « Suivre le direct » pour revenir aux points les plus récents
 - historique persistant des appareils et journaux dans une base SQLite locale
 - journal des messages avec historique côté serveur
 - footer avec version locale et auteur
@@ -141,6 +141,9 @@ Le fichier [config.yaml](config.yaml) contient les paramètres applicatifs, nota
 - `telemetry.websocket_imu_interval_ms` / `telemetry.persistence_imu_interval_ms`: cadence maximale
   par satellite envoyée au dashboard et sauvegardée dans SQLite (200 ms, soit 5 Hz par défaut)
 - `ble.connect_timeout_s`: durée maximale d'une tentative de connexion GATT avant une nouvelle tentative
+  (5 s par défaut ; les connexions sont sérialisées par adaptateur)
+- `ble.sync_status_poll_s`: pendant un rattrapage, relit l'état de synchronisation du satellite s'il
+  n'a rien notifié depuis ce délai (3 s par défaut), pour ne pas rester bloqué à « Synchronisation 99 % »
 - Les abonnements GATT sont préparés séquentiellement par satellite : flux temps réel,
   historique et synchronisation de l'horloge, puis informations optionnelles.
   Les logs `Live notifications ready` et `Synced clock` permettent de distinguer la mise en

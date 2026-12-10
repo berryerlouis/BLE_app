@@ -1,0 +1,297 @@
+/* ==========================================================================
+   Dragons de Rouen - intro splash (plays on every page load)
+   Timeline: 0s outline draws -> 1s logo slams in + shockwave -> 1.3s title
+   -> 2s shine -> 2.9s exit. Skippable on click / key press.
+   ========================================================================== */
+
+.dragons-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 60%, #2b1e06 0%, #0d0a04 45%, #000 100%);
+  cursor: pointer;
+  --splash-gold: #fcb53f;
+  --splash-orange: #c75500;
+}
+
+.dragons-splash.is-leaving {
+  animation: splash-exit 0.75s cubic-bezier(0.7, 0, 0.2, 1) forwards;
+  pointer-events: none;
+}
+
+.dragons-splash__embers {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Rotating light rays behind the emblem */
+.dragons-splash__rays {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 160vmax;
+  height: 160vmax;
+  margin: -80vmax 0 0 -80vmax;
+  background: repeating-conic-gradient(from 0deg, rgba(252, 181, 63, 0.2) 0deg 6deg, transparent 6deg 18deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 38%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 38%);
+  opacity: 0;
+  animation: splash-rays-in 1.4s ease-out 0.9s forwards, splash-spin 18s linear infinite;
+}
+
+/* Heat glow breathing under the emblem */
+.dragons-splash__glow {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: min(80vmin, 640px);
+  height: min(80vmin, 640px);
+  transform: translate(-50%, -50%) scale(0.3);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(252, 181, 63, 0.7) 0%, rgba(199, 85, 0, 0.35) 40%, transparent 70%);
+  filter: blur(18px);
+  opacity: 0;
+  animation: splash-glow 2.6s ease-out 0.8s forwards;
+}
+
+.dragons-splash__flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  animation: splash-flash 0.7s ease-out 1s forwards;
+  pointer-events: none;
+}
+
+.dragons-splash__ring {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 40vmin;
+  height: 40vmin;
+  margin: -20vmin 0 0 -20vmin;
+  border-radius: 50%;
+  border: 3px solid rgba(252, 181, 63, 0.9);
+  box-shadow: 0 0 30px rgba(252, 181, 63, 0.8), inset 0 0 30px rgba(252, 181, 63, 0.6);
+  opacity: 0;
+  transform: scale(0.2);
+  animation: splash-ring 1.1s cubic-bezier(0.1, 0.7, 0.2, 1) 1s forwards;
+}
+
+.dragons-splash__ring--2 {
+  animation-delay: 1.18s;
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+.dragons-splash__stage {
+  position: relative;
+  width: min(62vmin, 440px);
+  aspect-ratio: 371 / 355;
+  margin-top: -6vh;
+  perspective: 800px;
+}
+
+.dragons-splash__outline,
+.dragons-splash__logo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Glowing gold silhouette of the logo that "charges up" before the impact */
+.dragons-splash__outline {
+  -webkit-mask: url("../img/dragons-logo.png") center / contain no-repeat;
+  mask: url("../img/dragons-logo.png") center / contain no-repeat;
+  background: linear-gradient(180deg, #fff1c9, #fcb53f 55%, #c75500);
+  opacity: 0;
+  transform: scale(0.85);
+  animation: splash-charge 1.05s cubic-bezier(0.5, 0, 0.3, 1) 0.1s forwards, splash-hide 0.25s ease 1.15s forwards;
+}
+
+.dragons-splash__logo {
+  opacity: 0;
+  transform: scale(2.4) rotateX(40deg);
+  filter: blur(14px) drop-shadow(0 0 0 rgba(252, 181, 63, 0));
+  animation:
+    splash-slam 0.9s cubic-bezier(0.2, 1.4, 0.3, 1) 1s forwards,
+    splash-float 3.2s ease-in-out 1.9s infinite;
+  object-fit: contain;
+}
+
+/* Metallic sweep clipped to the emblem silhouette */
+.dragons-splash__shine {
+  position: absolute;
+  inset: 0;
+  -webkit-mask: url("../img/dragons-logo.png") center / contain no-repeat;
+  mask: url("../img/dragons-logo.png") center / contain no-repeat;
+  background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.85) 50%, transparent 65%) -150% 0 / 250% 100% no-repeat;
+  mix-blend-mode: overlay;
+  animation: splash-shine 0.9s ease-in-out 1.9s forwards;
+}
+
+.dragons-splash__title {
+  position: relative;
+  display: flex;
+  gap: 0.04em;
+  margin-top: 4vh;
+  font-family: "Barlow Condensed", "Arial Narrow", Impact, sans-serif;
+  font-weight: 800;
+  font-size: clamp(1.9rem, 7vw, 3.8rem);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #fcb53f;
+  text-shadow: 0 0 18px rgba(252, 181, 63, 0.7), 0 2px 0 #c75500;
+}
+
+.dragons-splash__title span {
+  display: inline-block;
+  opacity: 0;
+  transform: translateY(40px) scale(1.6);
+  filter: blur(8px);
+  animation: splash-letter 0.55s cubic-bezier(0.2, 1, 0.3, 1) forwards;
+  animation-delay: calc(1.35s + var(--i) * 0.045s);
+}
+
+.dragons-splash__title .space {
+  width: 0.5em;
+}
+
+.dragons-splash__subtitle {
+  position: relative;
+  margin-top: 1.2vh;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: clamp(0.65rem, 2.2vw, 0.85rem);
+  letter-spacing: 0.5em;
+  text-transform: uppercase;
+  color: #e8e8e8;
+  opacity: 0;
+  animation: splash-subtitle 0.8s ease 2.1s forwards;
+}
+
+.dragons-splash__subtitle::before,
+.dragons-splash__subtitle::after {
+  content: "";
+  display: inline-block;
+  width: 3em;
+  height: 1px;
+  margin: 0 1em;
+  vertical-align: middle;
+  background: linear-gradient(90deg, transparent, #fcb53f, transparent);
+}
+
+.dragons-splash__bar {
+  position: absolute;
+  left: 50%;
+  bottom: 9vh;
+  width: min(60vw, 260px);
+  height: 3px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.dragons-splash__bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: scaleX(0);
+  transform-origin: left;
+  background: linear-gradient(90deg, #c75500, #fcb53f, #fff1c9);
+  box-shadow: 0 0 10px #fcb53f;
+  animation: splash-bar 2.8s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+/* The page behind pops in as the splash opens */
+html:has(body.splash-active),
+body.splash-active {
+}
+
+body.splash-active > :not(.dragons-splash) {
+  visibility: hidden;
+}
+
+body.splash-revealing > :not(.dragons-splash) {
+  animation: splash-page-in 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes splash-hide { to { opacity: 0; } }
+@keyframes splash-charge {
+  0% { opacity: 0; transform: scale(0.85); filter: blur(10px) drop-shadow(0 0 0 #fcb53f); }
+  70% { opacity: 0.9; transform: scale(1); filter: blur(1px) drop-shadow(0 0 18px #fcb53f); }
+  100% { opacity: 1; transform: scale(1.02); filter: blur(0) drop-shadow(0 0 30px #fcb53f); }
+}
+@keyframes splash-rays-in { to { opacity: 1; } }
+@keyframes splash-spin { to { transform: rotate(360deg); } }
+@keyframes splash-glow {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3); }
+  35% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
+  100% { opacity: 0.55; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes splash-flash {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+@keyframes splash-ring {
+  0% { opacity: 1; transform: scale(0.2); }
+  100% { opacity: 0; transform: scale(4.2); }
+}
+@keyframes splash-slam {
+  0% { opacity: 0; transform: scale(2.4) rotateX(40deg); filter: blur(14px); }
+  60% { opacity: 1; transform: scale(0.94) rotateX(0); filter: blur(0) drop-shadow(0 0 40px rgba(252, 181, 63, 0.9)); }
+  100% { opacity: 1; transform: scale(1) rotateX(0); filter: blur(0) drop-shadow(0 0 22px rgba(252, 181, 63, 0.6)); }
+}
+@keyframes splash-float {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-8px) scale(1.025); }
+}
+@keyframes splash-shine { to { background-position: 150% 0; } }
+@keyframes splash-letter {
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes splash-subtitle {
+  from { opacity: 0; letter-spacing: 0.9em; }
+  to { opacity: 0.9; letter-spacing: 0.5em; }
+}
+@keyframes splash-bar { to { transform: scaleX(1); } }
+@keyframes splash-exit {
+  0% { opacity: 1; clip-path: circle(150% at 50% 44%); transform: scale(1); filter: none; }
+  100% { opacity: 0; clip-path: circle(0% at 50% 44%); transform: scale(1.4); filter: blur(6px); }
+}
+@keyframes splash-page-in {
+  from { opacity: 0; transform: scale(0.97) translateY(12px); filter: blur(6px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+/* Header emblem (replaces the generic activity icon) */
+.brand-icon-wrapper--logo {
+  background: none;
+  border: 0;
+  width: 46px;
+  height: 44px;
+}
+
+.brand-icon-wrapper--logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 0 6px rgba(252, 181, 63, 0.55));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dragons-splash *,
+  .dragons-splash *::before,
+  .dragons-splash *::after {
+    animation-duration: 0.01s !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
