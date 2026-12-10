@@ -131,6 +131,8 @@ class App {
   renderGlobalThresholds(thresholds) {
     if (!thresholds) return;
     this.globalThresholds = { ...thresholds };
+    state.globalThresholds = { ...thresholds };
+    this.playerView?.applyRotationVisibility();
     const rotationAlertEnabled = thresholds.rotation_alert_enabled !== false;
     const toggle = document.getElementById('global-rotation-alert-toggle');
     if (toggle) toggle.checked = rotationAlertEnabled;

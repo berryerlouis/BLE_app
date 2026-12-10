@@ -427,7 +427,16 @@ export class PlayerView {
     const threshold = getDeviceThreshold(dev);
     const rotationThreshold = getDeviceRotationThreshold(dev);
     const isHistorical = state.isViewingHistorical();
+    this.chartManager.rotationEnabled = state.isRotationEnabled();
     this.chartManager.loadFullSession(state.currentDeviceLog, threshold, rotationThreshold, isHistorical);
+  }
+
+  // Hides every rotation element (gauge, banner, chart series) when rotation alerts are off for all players.
+  applyRotationVisibility() {
+    const enabled = state.isRotationEnabled();
+    this.rotationGaugeBar?.closest('.threshold-gauge')?.classList.toggle('hidden', !enabled);
+    this.chartManager.setRotationEnabled(enabled);
+    this.renderImpactState();
   }
 
   renderHeader() {
@@ -582,8 +591,9 @@ export class PlayerView {
       }
     }
     if (this.rotationBanner) {
-      this.rotationBanner.classList.toggle('hidden', !hasRotationAlert);
-      if (hasRotationAlert && this.rotationBannerValue) {
+      const showRotationBanner = hasRotationAlert && state.isRotationEnabled();
+      this.rotationBanner.classList.toggle('hidden', !showRotationBanner);
+      if (showRotationBanner && this.rotationBannerValue) {
         this.rotationBannerValue.textContent = fmt(peakRotation, 1);
       }
     }

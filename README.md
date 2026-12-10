@@ -141,6 +141,11 @@ Le fichier [config.yaml](config.yaml) contient les paramètres applicatifs, nota
 - `telemetry.websocket_imu_interval_ms` / `telemetry.persistence_imu_interval_ms`: cadence maximale
   par satellite envoyée au dashboard et sauvegardée dans SQLite (200 ms, soit 5 Hz par défaut)
 - `ble.connect_timeout_s`: durée maximale d'une tentative de connexion GATT avant une nouvelle tentative
+- Les abonnements GATT sont préparés séquentiellement par satellite : flux temps réel,
+  historique et synchronisation de l'horloge, puis informations optionnelles.
+  Les logs `Live notifications ready` et `Synced clock` permettent de distinguer la mise en
+  route du direct du démarrage du rattrapage. Une reconnexion attend une nouvelle annonce BLE
+  plutôt que de réutiliser en boucle un appareil oublié par BlueZ.
 - `ble.scan_watchdog_s`: redémarre le scan BLE si aucune annonce n'est reçue pendant cette durée (60 s par défaut, `0` pour désactiver)
 - `ble.winrt_use_cached_services`: réutilise sous Windows le cache GATT pour accélérer les connexions; passez-le à `false` après une modification des services du firmware
 - `web.host` / `web.port`: adresse d’écoute et port du serveur web

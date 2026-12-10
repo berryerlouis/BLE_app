@@ -21,6 +21,7 @@ class StateStore {
     this.sortField = 'last_update'; // 'last_update' | 'name' | 'mag' | 'temp' | 'threshold'
     this.sortOrder = 'desc'; // 'asc' | 'desc'
     this.realtimeEnabled = true;
+    this.globalThresholds = null;
     this.logSortOrder = 'desc'; // 'desc' (recent first) | 'asc'
     this.logFilterType = 'all'; // 'all' | 'imu' | 'impact' | 'battery' | 'status'
 
@@ -44,6 +45,10 @@ class StateStore {
         console.error('State listener error:', err);
       }
     }
+  }
+
+  isRotationEnabled() {
+    return this.globalThresholds?.rotation_alert_enabled !== false;
   }
 
   setServerConnected(connected) {

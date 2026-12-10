@@ -28,8 +28,31 @@ export class ChartManager {
     this.rafId = null;
     this.lastUpdateAt = 0;
     this.isMobileViewport = window.matchMedia('(max-width: 767px)').matches;
+    this.rotationEnabled = true;
 
     this.startRafLoop();
+  }
+
+  // With rotation alerts disabled, the rotation magnitude and its threshold are dropped from the charts.
+  setRotationEnabled(enabled) {
+    this.rotationEnabled = enabled;
+    this.applyRotationVisibility();
+    if (this.charts) for (const chart of Object.values(this.charts)) chart.update('none');
+  }
+
+  applyRotationVisibility() {
+    if (!this.charts) return;
+    const rotationDatasets = [[this.charts.accel, [5, 6]], [this.charts.gyro, [0, 4]]];
+    for (const [chart, indexes] of rotationDatasets) {
+      for (const i of indexes) {
+        const dataset = chart.data.datasets[i];
+        if (!dataset) continue;
+        dataset.hidden = !this.rotationEnabled;
+        dataset.omitFromLegend = !this.rotationEnabled;
+      }
+    }
+    const rotationAxis = this.charts.accel.options.scales.yRotation;
+    if (rotationAxis) rotationAxis.display = this.rotationEnabled;
   }
 
   startRafLoop() {
@@ -125,6 +148,7 @@ export class ChartManager {
               boxWidth: 12,
               usePointStyle: true,
               pointStyle: 'circle',
+              filter: (item, data) => !data.datasets[item.datasetIndex]?.omitFromLegend,
               font: { family: '-apple-system, system-ui, sans-serif', size: 12 },
             },
           },
@@ -191,6 +215,7 @@ export class ChartManager {
       gyro: this.createChart(gyroCanvas, gyroDatasets, 'Vitesse angulaire (dps)', '', { min: 0, suggestedMax: 1000 }),
       temp: this.createChart(tempCanvas, tempDatasets, 'Température (°C)'),
     };
+    this.applyRotationVisibility();
 
     return this.charts;
   }
@@ -297,6 +322,8 @@ export class ChartManager {
     const cTemp = this.charts.temp;
     cTemp.data.labels = [...labels];
     cTemp.data.datasets[0].data = tempData;
+
+    this.applyRotationVisibility();
 
     // Show entire match timeline without cropping
     for (const chart of Object.values(this.charts)) {
